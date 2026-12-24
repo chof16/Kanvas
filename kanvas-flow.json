@@ -1,0 +1,12 @@
+{
+  "parallel": 2,
+  "max_loops": 3,
+  "base_branch": "origin/main",
+  "test_command": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
+  "roles": {
+    "planner": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"},
+    "coder": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"},
+    "reviewer": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"},
+    "simplifier": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"}
+  }
+}

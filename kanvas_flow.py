@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import unicodedata
+from collections import namedtuple
+from contextlib import contextmanager
+
+import kanvas
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KANVAS_PY = os.path.join(HERE, "kanvas.py")
+PROMPT_DIR = os.path.join(HERE, "skills")
+NAME = "kanvas-flow"
+CONFIG_FILE = "kanvas-flow.json"
+BRANCH_PREFIX = "tarea/"
+
+ACTIVE = ("worktree", "code", "review", "simplify", "retest")
+ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
+AGENT_ROLES = ("planner", "coder", "reviewer", "simplifier")
+
+LIST_HEADINGS = (("T", "tests to implement"), ("F", "flows to test"))
+ITEM_RE = re.compile(r"^ ?(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)$")
+NO_LISTS = ('Not started: the description needs two lists, under "Tests to implement" and "Flows to test". '
+            "Add them and the dispatcher starts it.")
+
+DEFAULT_ROLE = {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"}
+DEFAULTS = {
+    "parallel": 2,
+    "max_loops": 3,
+    "base_branch": "origin/main",
+    "poll_seconds": 5,
+    "start_grace_seconds": 30,
+    "idle_grace_seconds": 900,
+    "run_timeout_seconds": 7200,
+    "test_command": [],
+    "orca_command": "orca",
+    "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
+}
+
+RunSpec = namedtuple("RunSpec", "key task_id role agent model effort cwd prompt result_path command")
+
+
+class FlowError(Exception):
+    pass
+
+
+class Refused(FlowError):
+    pass
+
+
+def load_config(path=None):
+    config = json.loads(json.dumps(DEFAULTS))
+    if path:
+        try:
+            data = json.loads(kanvas.read_text_file(path))
+            roles = data.pop("roles", {})
+            unknown = sorted(set(data) - set(config)) + sorted(set(roles) - set(AGENT_ROLES))
+            unknown += sorted({key for settings in roles.values() for key in set(settings) - set(DEFAULT_ROLE)})
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            raise FlowError(f"Cannot read the config {path}: {e}")
+        if unknown:
+            raise FlowError(f"Unknown setting in {path}: {', '.join(unknown)}")
+        config.update(data)
+        for role, settings in roles.items():
+            if settings.get("agent", DEFAULT_ROLE["agent"]) != DEFAULT_ROLE["agent"]:
+                config["roles"][role].update(model="", effort="")
+            config["roles"][role].update(settings)
+    for key in ("parallel", "max_loops"):
+        if not isinstance(config[key], int) or config[key] < 1:
+            raise FlowError(f"'{key}' must be a whole number of 1 or more")
+    for role, settings in config["roles"].items():
+        if settings["effort"] and not settings["model"]:
+            raise FlowError(f"Role {role}: 'effort' needs a 'model'")
+    return config
+
+
+def slugify(title, limit=40):
+    text = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:limit].strip("-") or "task"
+
+
+def branch_name(task_id, title):
+    return f"{BRANCH_PREFIX}{task_id}-{slugify(title)}"
+
+
+def checklist(description):
+    found = {prefix: [] for prefix, _ in LIST_HEADINGS}
+    headings = {heading: prefix for prefix, heading in LIST_HEADINGS}
+    section = None
+    for line in description.splitlines():
+        title = line.strip().strip("#*_ ").rstrip(":").strip("*_ ").lower()
+        item = ITEM_RE.match(line)
+        if title in headings:
+            section = headings[title]
+        elif item and section:
+            found[section].append(item.group(1).strip())
+        elif line.strip() and not line[0].isspace():
+            section = None
+    if not all(found.values()):
+        return []
+    return [(f"{prefix}{number}", text) for prefix, _ in LIST_HEADINGS
+            for number, text in enumerate(found[prefix], 1)]
+
+
+def git(cwd, *args):
+    proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, encoding="utf-8", errors="replace")
+    if proc.returncode:
+        raise FlowError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def state_root():
+    if os.environ.get("KANVAS_FLOW_HOME"):
+        return os.environ["KANVAS_FLOW_HOME"]
+    if os.name == "nt":
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), NAME)
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME)
+
+
+def default_state_dir(board, repo):
+    digest = hashlib.sha1(os.path.realpath(board).encode("utf-8")).hexdigest()[:10]
+    return os.path.join(state_root(), f"{os.path.basename(repo)}-{digest}")
+
+
+def try_lock(path):
+    db = sqlite3.connect(path, timeout=0, isolation_level=None)
+    try:
+        db.execute("BEGIN EXCLUSIVE")
+    except sqlite3.OperationalError:
+        db.close()
+        return None
+    return db
+
+
+def send_back(board, ref, reason, by=NAME):
+    task = kanvas.find_task(board, ref)
+    if task["state"] != "review":
+        raise kanvas.KanvasError(f"{task['id']} is {task['state']}; only a task in review can be sent back")
+    kanvas.add_note(task, f"Sent back: {reason}", by)
+    task["state"] = "doing"
+    task["started"] = {"at": kanvas.now_iso(), "by": by}
+    return task
+
+
+class Workspaces:
+    def __init__(self, repo, base_branch):
+        self.repo, self.base = repo, base_branch
+
+    def find(self, task_id):
+        wanted = f"refs/heads/{BRANCH_PREFIX}{task_id}-"
+        path = None
+        for line in git(self.repo, "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                path = line[len("worktree "):]
+            elif line.startswith("branch ") and line[len("branch "):].startswith(wanted):
+                return os.path.normpath(path), line[len("branch refs/heads/"):]
+        return None
+
+    def branches(self, task_id):
+        out = git(self.repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{BRANCH_PREFIX}")
+        return [b for b in out.splitlines() if b.startswith(f"{BRANCH_PREFIX}{task_id}-")]
+
+    def create(self, branch):
+        raise NotImplementedError
+
+
+def orca_call(command, args, timeout=180):
+    program = shutil.which(command)
+    what = f"orca {' '.join(args[:2])}"
+    if not program:
+        raise Refused(f"'{command}' is not on PATH")
+    try:
+        proc = subprocess.run([program, *args, "--json"], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
+        data = json.loads(proc.stdout)
+        ok = data.get("ok")
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError) as e:
+        raise FlowError(f"{what} gave no answer: {type(e).__name__}")
+    if not ok:
+        error = json.dumps(data.get("error"))[:500]
+        unsure = "timeout" in error.lower() or "operationId" in error
+        raise (FlowError if unsure else Refused)(f"{what} failed: {error}")
+    return data.get("result") or {}
+
+
+class OrcaWorkspaces(Workspaces):
+    def __init__(self, repo, base_branch, call):
+        super().__init__(repo, base_branch)
+        self.call = call
+
+    def create(self, branch):
+        self.call(["worktree", "create", "--repo", f"path:{self.repo}", "--name", branch.replace("/", "-"),
+                   "--branch", branch, "--base-branch", self.base, "--no-parent"])
+
+
+class Runner:
+    def start(self, spec):
+        raise NotImplementedError
+
+    def poll(self, handle, spec):
+        raise NotImplementedError
+
+    def alive(self, spec):
+        return None
+
+    def read(self, handle):
+        return ""
+
+    def close(self, handle):
+        return True
+
+
+class OrcaRunner(Runner):
+    def __init__(self, call, command="orca"):
+        self.call, self.command = call, command
+
+    def start(self, spec):
+        args = ["agent", "launch", "--agent", spec.agent, "--worktree", f"path:{spec.cwd}", "--surface", "terminal",
+                "--prompt", spec.prompt]
+        if spec.model:
+            args += ["--model", spec.model] + (["--effort", spec.effort] if spec.effort else [])
+        result = self.call(args)
+        launch = result.get("launch") or result
+        handle = (launch.get("outcome") or {}).get("handle") or result.get("agentTerminalHandle")
+        if not handle:
+            raise FlowError("orca agent launch returned no terminal handle")
+        return handle
+
+    def _terminals(self, cwd):
+        return self.call(["terminal", "list", "--worktree", f"path:{cwd}"]).get("terminals", [])
+
+    def poll(self, handle, spec):
+        try:
+            terminals = self._terminals(spec.cwd)
+            terminal = next((t for t in terminals if t.get("handle") == handle), None)
+            if not terminal:
+                return "unknown" if any(t.get("agentIdentity") for t in terminals) else "exited"
+            pane = f"{terminal.get('tabId')}:{terminal.get('leafId')}"
+            agents = self.call(["agent", "list", "--worktree", f"path:{spec.cwd}"]).get("agents", [])
+        except FlowError:
+            return "unknown"
+        agent = next((a for a in agents if a.get("paneKey") == pane), None)
+        if not agent:
+            return "running" if terminal.get("agentIdentity") else "idle"
+        return {"blocked": "waiting", "waiting": "waiting", "done": "idle"}.get(agent.get("state"), "running")
+
+    def alive(self, spec):
+        try:
+            return any(t.get("agentIdentity") for t in self._terminals(spec.cwd))
+        except FlowError:
+            return None
+
+    def read(self, handle):
+        try:
+            proc = subprocess.run([shutil.which(self.command) or self.command, "terminal", "read", "--terminal", handle],
+                                  capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return proc.stdout
+
+    def close(self, handle):
+        try:
+            self.call(["terminal", "close", "--terminal", handle, "--tab"])
+        except FlowError:
+            return False
+        return True
+
+
+class CommandRunner(Runner):
+    def __init__(self):
+        self.procs = []
+
+    def _lock(self, spec):
+        return os.path.splitext(spec.result_path)[0] + ".lock"
+
+    def start(self, spec):
+        lock = self._lock(spec)
+        args = [sys.executable, os.path.abspath(__file__), "_exec", spec.result_path, lock, spec.cwd, *spec.command]
+        env = {k: v for k, v in os.environ.items() if k != "KANVAS_BOARD"}
+        flags = {"start_new_session": True} if os.name != "nt" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        proc = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, **flags)
+        self.procs = [p for p in self.procs if p.poll() is None] + [proc]
+        return lock
+
+    def poll(self, handle, spec):
+        if not os.path.exists(handle):
+            return "exited"
+        lock = try_lock(handle)
+        if lock is None:
+            return "running"
+        lock.close()
+        return "exited"
+
+    def alive(self, spec):
+        lock = self._lock(spec)
+        return os.path.exists(lock) and self.poll(lock, spec) == "running"
+
+    def close(self, handle):
+        return self.poll(handle, None) != "running"
+
+
+def write_result(path, status, summary):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"status": status, "summary": summary}, f)
+    os.replace(tmp, path)
+
+
+def exec_command(argv):
+    result, lock_path, cwd, command = argv[0], argv[1], argv[2], argv[3:]
+    lock = sqlite3.connect(lock_path, timeout=30, isolation_level=None)
+    lock.execute("BEGIN EXCLUSIVE")
+    log = os.path.splitext(result)[0] + ".log"
+    try:
+        with open(log, "wb") as out:
+            code = subprocess.call(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    except OSError as e:
+        write_result(result, "fail", f"The test command did not start: {e}")
+    else:
+        with open(log, "rb") as f:
+            tail = f.read()[-2000:].decode("utf-8", "replace")
+        write_result(result, "ok" if code == 0 else "fail",
+                     "Tests passed." if code == 0 else f"Tests failed (exit {code}):\n{tail}")
+    lock.close()
+    return 0
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY, born TEXT NOT NULL, stage TEXT NOT NULL, branch TEXT, worktree TEXT,
+    loops INTEGER NOT NULL DEFAULT 0, feedback TEXT NOT NULL DEFAULT '', mark INTEGER NOT NULL DEFAULT 0,
+    started INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, yolo_done INTEGER NOT NULL DEFAULT 0,
+    reviewed INTEGER NOT NULL DEFAULT 0, merged_at REAL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    key TEXT PRIMARY KEY, task_id TEXT NOT NULL, born TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL,
+    runner TEXT NOT NULL, agent TEXT, model TEXT, effort TEXT, handle TEXT, cwd TEXT NOT NULL,
+    result_path TEXT NOT NULL, summary TEXT, started REAL NOT NULL, idle_since REAL, ended REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_task ON runs (task_id) WHERE state IN ('starting', 'running');
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at REAL, task_id TEXT, run_key TEXT, kind TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, at REAL, run_key TEXT, text TEXT);
+"""
+
+
+class Store:
+    def __init__(self, state_dir):
+        os.makedirs(os.path.join(state_dir, "results"), exist_ok=True)
+        self.db = sqlite3.connect(os.path.join(state_dir, "flow.db"), timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.depth = 0
+
+    @contextmanager
+    def atomic(self):
+        self.depth += 1
+        try:
+            yield
+        except BaseException:
+            if self.depth == 1:
+                self.db.rollback()
+            raise
+        else:
+            if self.depth == 1:
+                self.db.commit()
+        finally:
+            self.depth -= 1
+
+    def rows(self, sql, *args):
+        return self.db.execute(sql, args).fetchall()
+
+    def row(self, sql, *args):
+        return self.db.execute(sql, args).fetchone()
+
+    def write(self, sql, *args):
+        with self.atomic():
+            self.db.execute(sql, args)
+
+    def task(self, task_id):
+        return self.row("SELECT * FROM tasks WHERE task_id = ?", task_id)
+
+    def update(self, table, key, **values):
+        column = "task_id" if table == "tasks" else "key"
+        sets = ", ".join(f"{k} = ?" for k in values)
+        self.write(f"UPDATE {table} SET {sets} WHERE {column} = ?", *values.values(), key)
+
+    def active_run(self, task_id):
+        return self.row("SELECT * FROM runs WHERE task_id = ? AND state IN ('starting', 'running')", task_id)
+
+    def close(self):
+        self.db.close()
+
+
+class Dispatcher:
+    def __init__(self, config, board, repo, state_dir, workspaces, runners, clock=time.time, out=print,
+                 config_path=None):
+        self.board_path, self.repo, self.state_dir = board, repo, state_dir
+        self.workspaces, self.runners, self.clock, self.out = workspaces, runners, clock, out
+        self.config_path, self.config_stamp = config_path, self.stamp(config_path)
+        self.config = self.checked(config)
+        self.store = Store(state_dir)
+        self.board = None
+
+    def close(self):
+        self.store.close()
+
+    def stamp(self, path):
+        if not path or not os.path.isfile(path):
+            return None
+        status = os.stat(path)
+        return status.st_mtime_ns, status.st_size
+
+    def checked(self, config):
+        for role, settings in config["roles"].items():
+            if settings["runner"] not in self.runners:
+                raise FlowError(f"Role {role}: no runner called '{settings['runner']}'")
+        return config
+
+    def reload_config(self):
+        stamp = self.stamp(self.config_path)
+        if stamp is None or stamp == self.config_stamp:
+            return
+        self.config_stamp = stamp
+        try:
+            self.config = self.checked(load_config(self.config_path))
+        except FlowError as e:
+            self.event("config", "not reloaded", str(e))
+            return
+        self.workspaces.base = self.config["base_branch"]
+        self.event("config", "reloaded")
+
+    def reload(self):
+        self.board = kanvas.load_board(self.board_path)
+
+    def board_task(self, task_id):
+        return kanvas.task_map(self.board).get(task_id.upper())
+
+    def cli(self, *args, text=None):
+        command = [sys.executable, KANVAS_PY, "--board", self.board_path, "--as", NAME, *args]
+        if text is not None:
+            command.append("--stdin")
+        proc = subprocess.run(command, input=(text or "").encode("utf-8"), capture_output=True)
+        self.reload()
+        if proc.returncode:
+            raise FlowError(proc.stderr.decode("utf-8", "replace").strip())
+
+    def send_back(self, task_id, reason):
+        kanvas.mutate(self.board_path, lambda board: send_back(board, task_id, reason))
+        self.reload()
+
+    def notes(self, task_id):
+        task = self.board_task(task_id)
+        return task.get("notes") or [] if task else []
+
+    def note_once(self, task_id, text):
+        if not any(n.get("text") == text for n in self.notes(task_id)):
+            self.cli("note", task_id, text=text)
+
+    def human_note(self, row, prefix=""):
+        for note in reversed(self.notes(row["task_id"])[row["mark"]:]):
+            if note.get("by") == "human" and str(note.get("text", "")).startswith(prefix):
+                return str(note["text"])
+        return None
+
+    def event(self, task_id, kind, detail="", run=None, once=False):
+        if once and self.store.row("SELECT 1 FROM events WHERE task_id = ? AND kind = ? AND detail = ?",
+                                   task_id, kind, detail):
+            return
+        self.store.write("INSERT INTO events (at, task_id, run_key, kind, detail) VALUES (?, ?, ?, ?, ?)",
+                         self.clock(), task_id, run, kind, detail)
+        first = detail.splitlines()[0] if detail else ""
+        self.out(f"{task_id}: {kind}" + (f" - {first}" if first else ""))
+
+    def move(self, task_id, stage, **values):
+        self.store.update("tasks", task_id, stage=stage, mark=len(self.notes(task_id)), **values)
+        self.event(task_id, f"stage {stage}")
+
+    def end_run(self, run, state, summary=""):
+        self.store.update("runs", run["key"], state=state, summary=summary, ended=self.clock())
+        self.event(run["task_id"], f"{run['role']} {state}", summary, run["key"])
+
+    def cancel(self, task_id, why):
+        run = self.store.active_run(task_id)
+        if run:
+            if run["handle"]:
+                self.runners[run["runner"]].close(run["handle"])
+            self.end_run(run, "cancelled", why)
+
+    def tick(self):
+        self.reload_config()
+        self.reload()
+        for row in self.store.rows("SELECT * FROM tasks"):
+            self.guard(row["task_id"], self.follow_board, row["task_id"])
+        for run in self.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
+            self.guard(run["task_id"], self.check_run, run["key"])
+        for task in list(self.board["tasks"]):
+            self.guard(task["id"], self.claim, task["id"])
+        for task in list(self.board["tasks"]):
+            self.guard(task["id"], self.advance, task["id"])
+        for task in list(self.board["tasks"]):
+            self.guard(task["id"], self.plan, task["id"])
+
+    def guard(self, task_id, step, argument):
+        try:
+            step(argument)
+        except (FlowError, kanvas.KanvasError, OSError, sqlite3.Error) as e:
+            self.event(task_id, "error", str(e), once=True)
+
+    def slots_left(self):
+        marks = ", ".join("?" * len(ACTIVE))
+        busy = self.store.row(f"SELECT COUNT(*) AS n FROM tasks WHERE stage IN ({marks})", *ACTIVE)["n"]
+        busy += self.store.row("SELECT COUNT(*) AS n FROM runs WHERE role = 'planner' "
+                               "AND state IN ('starting', 'running')")["n"]
+        return self.config["parallel"] - busy
+
+    def is_merged(self, task_id):
+        row = self.store.task(task_id)
+        return bool(row and row["merged_at"])
+
+    def claim(self, task_id):
+        task = self.board_task(task_id)
+        if not task:
+            return
+        row = self.store.task(task_id)
+        born = str(task.get("at") or "")
+        if row and row["born"] != born:
+            if task["state"] != "todo":
+                return
+            self.store.write("DELETE FROM tasks WHERE task_id = ?", task_id)
+            row = None
+        if row and row["stage"] != "queued":
+            return
+        tasks = kanvas.task_map(self.board)
+        if not row and (task["state"] != "todo" or self.store.active_run(task_id)):
+            return
+        if task["state"] == "todo":
+            if kanvas.unmet_deps(task, tasks):
+                return
+            waiting = [d for d in task.get("deps", []) if not self.is_merged(d)]
+            if waiting:
+                self.event(task_id, "waiting for merge", ", ".join(waiting), once=True)
+                return
+        if not row:
+            if not checklist(task.get("desc", "")):
+                self.note_once(task_id, NO_LISTS)
+                return
+        if self.slots_left() < 1:
+            return
+        if not row:
+            self.store.write("INSERT INTO tasks (task_id, born, stage) VALUES (?, ?, 'queued')", task_id, born)
+            row = self.store.task(task_id)
+        self.move(task_id, "code" if row["worktree"] else "worktree")
+
+    def follow_board(self, task_id):
+        with self.store.atomic():
+            row = self.store.task(task_id)
+            task = self.board_task(task_id)
+            stage = row["stage"]
+            if not task or str(task.get("at") or "") != row["born"]:
+                if stage != "held":
+                    self.hold(task_id, "the task left the board")
+                return
+            state, starter = task["state"], kanvas.started_by(task)
+            sent_back = self.human_note(row, "Sent back:")
+            reply = self.human_note(row) if stage == "needs_human" else None
+            running = self.store.active_run(task_id)
+            if state == "proposed":
+                if stage != "held":
+                    self.hold(task_id, "it is a proposal again")
+            elif state == "todo":
+                if sent_back or reply:
+                    self.again(task_id, sent_back or reply)
+                elif row["started"] and stage != "held":
+                    self.hold(task_id, "it was moved back to To do")
+            elif state == "doing":
+                if reply:
+                    self.again(task_id, reply)
+                elif starter == "human" and stage != "held":
+                    self.hold(task_id, "the human took it")
+                elif stage in ("review", "simplify", "retest", "ready") and not running:
+                    self.move(task_id, "code")
+            elif state == "review":
+                if stage == "code" and not running and row["started"]:
+                    self.move(task_id, "review")
+            elif state == "done" and not row["yolo_done"] and stage not in ("ready", "held"):
+                if running and self.finished_by_us(task, running):
+                    return
+                if row["worktree"]:
+                    self.cancel(task_id, "the human marked it done")
+                    self.move(task_id, "ready")
+                else:
+                    self.hold(task_id, "it was done without the dispatcher")
+
+    def finished_by_us(self, task, run):
+        result = self.read_result(run)
+        return bool(result and run["role"] == "coder" and any(
+            n.get("by") == NAME and n.get("text") == (result[1] or "Done.") for n in task.get("notes") or []))
+
+    def hold(self, task_id, why):
+        self.cancel(task_id, why)
+        self.move(task_id, "held")
+        self.event(task_id, "held", why)
+
+    def again(self, task_id, feedback):
+        self.cancel(task_id, "the human sent the task back")
+        self.move(task_id, "queued", loops=0, feedback=feedback, started=0, creating=0, reviewed=0, yolo_done=0)
+
+    def advance(self, task_id):
+        row = self.store.task(task_id)
+        if not row or row["stage"] not in ACTIVE or self.store.active_run(task_id) or not self.board_task(task_id):
+            return
+        if row["stage"] == "worktree":
+            self.make_worktree(row)
+            row = self.store.task(task_id)
+            if row["stage"] != "code":
+                return
+        task = self.board_task(task_id)
+        role = ROLE_OF[row["stage"]]
+        if role == "coder":
+            if not checklist(task.get("desc", "")):
+                self.ask_human(task_id, NO_LISTS)
+                return
+            if task["state"] == "todo":
+                if kanvas.unmet_deps(task, kanvas.task_map(self.board)):
+                    self.move(task_id, "queued")
+                    return
+                self.cli("start", task["id"], text=f"Plan: {NAME} works on it in the branch {row['branch']}.")
+                task = self.board_task(task_id)
+            self.store.update("tasks", task_id, started=1, mark=len(self.notes(task_id)))
+            row = self.store.task(task_id)
+        self.launch(task, role, row["worktree"], row)
+
+    def make_worktree(self, row):
+        task_id = row["task_id"]
+        found = self.workspaces.find(task_id)
+        if found and self.store.row("SELECT 1 FROM runs WHERE task_id = ? AND born != ? AND cwd = ?",
+                                    task_id, row["born"], found[0]):
+            return self.ask_human(task_id, f"An earlier task with this ID left the worktree of {found[1]}. "
+                                           "Remove it and its branch, then reply.")
+        if not found:
+            existing = self.workspaces.branches(task_id)
+            if existing:
+                return self.ask_human(task_id, f"The branch {existing[0]} already exists without a worktree. "
+                                               "Remove it or check it out, then reply.")
+            if row["creating"]:
+                return self.ask_human(task_id, "Creating its worktree did not complete. "
+                                               "Check Orca, then reply to try again.")
+            self.store.update("tasks", task_id, creating=1)
+            problem = ""
+            try:
+                self.workspaces.create(branch_name(task_id, self.board_task(task_id)["title"]))
+            except FlowError as e:
+                problem = str(e)
+                self.event(task_id, "error", problem)
+            found = self.workspaces.find(task_id)
+            if not found:
+                return self.ask_human(task_id, "Its worktree could not be created. " + problem[:500] +
+                                      "\nCheck Orca, then reply to try again.")
+        self.move(task_id, "code", worktree=found[0], branch=found[1], creating=0)
+
+    def plan(self, task_id):
+        task = self.board_task(task_id)
+        if not task or task["state"] != "proposed" or str(task.get("by") or "").endswith("-planner"):
+            return
+        born = str(task.get("at") or "")
+        asked = sum(1 for n in task.get("notes") or []
+                    if n.get("by") == "human" and str(n.get("text", "")).startswith(kanvas.CHANGES))
+        key = f"{task['id']}:planner:{born}:{asked}"
+        if self.store.row("SELECT 1 FROM runs WHERE key = ?", key) or self.store.active_run(task["id"]):
+            return
+        if self.slots_left() >= 1:
+            self.launch(task, "planner", self.repo, None, key)
+
+    def launch(self, task, role, cwd, row, key=None):
+        born = str(task.get("at") or "")
+        if not key:
+            number = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND born = ? AND role = ?",
+                                    task["id"], born, role)["n"] + 1
+            key = f"{task['id']}:{role}:{born}:{number}"
+        result = os.path.join(self.state_dir, "results", re.sub(r"[^A-Za-z0-9._-]+", "-", key) + ".json")
+        command = None
+        if role == "retest" and self.config["test_command"]:
+            runner, settings = "command", {"agent": "", "model": "", "effort": ""}
+            command = [sys.executable if a == "{python}" else a for a in self.config["test_command"]]
+        else:
+            settings = self.config["roles"]["reviewer" if role == "retest" else role]
+            runner = settings["runner"]
+        spec = RunSpec(key, task["id"], role, settings["agent"], settings["model"], settings["effort"], cwd,
+                       "" if command else self.prompt(task, role, settings, cwd, result, row), result, command)
+        if os.path.exists(result):
+            os.remove(result)
+        self.store.write("INSERT INTO runs (key, task_id, born, role, state, runner, agent, model, effort, cwd, "
+                         "result_path, started) VALUES (?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?)",
+                         key, task["id"], born, role, runner, spec.agent, spec.model, spec.effort, cwd, result,
+                         self.clock())
+        self.event(task["id"], f"{role} starting", run=key)
+        try:
+            handle = self.runners[runner].start(spec)
+        except Refused as e:
+            with self.store.atomic():
+                self.end_run(self.store.active_run(task["id"]), "failed", str(e))
+                self.ask_human(task["id"], f"The {role} could not be started: {str(e)[:800]}\nReply to try again.")
+            return
+        except (FlowError, OSError) as e:
+            self.event(task["id"], "start unconfirmed", str(e), key)
+            return
+        self.store.update("runs", key, state="running", handle=handle)
+
+    def prompt(self, task, role, settings, cwd, result, row):
+        name = "reviewer" if role == "retest" else role
+        with open(os.path.join(PROMPT_DIR, f"{name}.md"), encoding="utf-8") as f:
+            text = f.read().rstrip()
+        command = f'"{sys.executable}" "{KANVAS_PY}" --board "{self.board_path}" --as {settings["agent"]}-{name}'
+        task_id = task["id"]
+        lines = [text, "", "## Your assignment", "", f"- Task: {task_id}, {task['title']}", f"- Folder: {cwd}"]
+        if row:
+            lines.append(f"- Branch: {row['branch']}, started from {self.config['base_branch']}")
+        if role == "retest":
+            lines.append("- This is the retest after Simplifier: run the tests and report. Change nothing.")
+        lines += ["- Everything you need is here and on the board. Do not depend on a memory or chat service.",
+                  "", "Description:", "", (task.get("desc") or "(none)")[:6000]]
+        checks = checklist(task.get("desc", "")) if role in ("coder", "reviewer", "simplifier") else []
+        if checks:
+            lines += ["", "Approved tests and flows, by ID:", ""] + [f"- {key}: {item}" for key, item in checks]
+        notes = [f"- {n.get('by')}: {n.get('text')}"[:1000] for n in (task.get("notes") or [])[-8:]]
+        if notes:
+            lines += ["", "Latest notes on the board:", ""] + notes
+        if role == "coder" and row and row["feedback"]:
+            lines += ["", "Fix this first:", "", row["feedback"][:4000]]
+        lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
+                  f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
+        if role == "planner":
+            lines += [f'    {command} edit {task_id} --file DESCRIPTION.md -m "What changed"',
+                      f'    {command} propose GROUP "Title" --file DESCRIPTION.md', "",
+                      "Write DESCRIPTION.md outside the repository."]
+        lines += ["", "Do not run start, finish or pause: the dispatcher moves the task.", "",
+                  "## Result file", "", "When you are done, write this JSON to a temporary file and rename it to:", "",
+                  f"    {result}", ""]
+        if role == "reviewer":
+            example = ", ".join(f'"{key}": "pass"' for key, _ in checks)
+            lines += [f'    {{"status": "ok", "summary": "...", "checks": {{{example}}}}}', "",
+                      'Give every ID above "pass", "fail" or "not run". Only "pass" for all of them lets the task go on.']
+        else:
+            lines.append('    {"status": "ok", "summary": "..."}')
+        lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).', ""]
+        return "\n".join(lines)
+
+    def spec_of(self, run):
+        return RunSpec(run["key"], run["task_id"], run["role"], run["agent"], run["model"], run["effort"], run["cwd"],
+                       "", run["result_path"], None)
+
+    def read_result(self, run):
+        path = run["result_path"]
+        if not os.path.isfile(path):
+            return None
+        try:
+            data = json.loads(kanvas.read_text_file(path))
+            if data["status"] not in ("ok", "fail", "ask"):
+                raise ValueError("unknown status")
+            checks = data.get("checks")
+            summary = str(data.get("summary") or "").replace("\r\n", "\n").strip()
+            return data["status"], summary, checks if isinstance(checks, dict) else {}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            if time.time() - os.path.getmtime(path) < 30:
+                return None
+            return "fail", f"The result file is not valid: {e}", {}
+
+    def check_run(self, key):
+        run = self.store.row("SELECT * FROM runs WHERE key = ?", key)
+        if run["state"] not in ("starting", "running"):
+            return
+        runner = self.runners.get(run["runner"])
+        if not runner:
+            raise FlowError(f"No runner called '{run['runner']}'")
+        result = self.read_result(run)
+        if result:
+            return self.finish_run(run, *result)
+        spec, age = self.spec_of(run), self.clock() - run["started"]
+        grace, timeout = self.config["start_grace_seconds"], self.config["run_timeout_seconds"]
+        if not run["handle"]:
+            if age > timeout or (age > grace and runner.alive(spec) is False):
+                with self.store.atomic():
+                    self.end_run(run, "lost", "its start was never confirmed")
+                    self.ask_human(run["task_id"], f"The {run['role']} may not have started. "
+                                                   "Check that nothing runs for it, then reply.")
+            return
+        status = runner.poll(run["handle"], spec)
+        if status == "exited" and age >= grace:
+            result = self.read_result(run)
+            if result:
+                return self.finish_run(run, *result)
+            return self.finish_run(run, "fail", "It ended without writing a result file.", {})
+        if status == "idle":
+            since = run["idle_since"] if run["idle_since"] is not None else self.clock()
+            self.store.update("runs", key, idle_since=since)
+            if self.clock() - since >= self.config["idle_grace_seconds"]:
+                return self.stop(run, runner, "It stopped without writing a result file.")
+        elif status == "running" and run["idle_since"] is not None:
+            self.store.update("runs", key, idle_since=None)
+        if status == "waiting":
+            self.event(run["task_id"], "waiting for a person", key, key, once=True)
+        if age > timeout:
+            self.stop(run, runner, "It ran out of time.")
+
+    def stop(self, run, runner, reason):
+        if runner.close(run["handle"]):
+            return self.finish_run(run, "fail", reason, {})
+        with self.store.atomic():
+            self.end_run(run, "lost", reason)
+            self.ask_human(run["task_id"], f"{reason} Its {run['role']} could not be closed: close it, then reply.")
+
+    def finish_run(self, run, status, summary, checks):
+        runner = self.runners[run["runner"]]
+        log = ""
+        if run["handle"]:
+            log = runner.read(run["handle"])
+            runner.close(run["handle"])
+        with self.store.atomic():
+            if log:
+                self.store.write("INSERT INTO logs (at, run_key, text) VALUES (?, ?, ?)",
+                                 self.clock(), run["key"], log[-20000:])
+            status, summary = self.apply_result(run, status, summary, checks)
+            self.end_run(run, "succeeded" if status == "ok" else "failed", summary)
+
+    def apply_result(self, run, status, summary, checks):
+        task_id, role = run["task_id"], run["role"]
+        task = self.board_task(task_id)
+        if not task or str(task.get("at") or "") != run["born"]:
+            return "fail", "The task left the board."
+        if role == "planner":
+            if status == "ask":
+                self.ask_human(task_id, summary or "The planner has a question.")
+            elif status == "ok" and task["state"] == "proposed" and not checklist(task.get("desc", "")):
+                status, summary = "fail", "The planner did not add both lists."
+                self.note_once(task_id, 'This proposal still lacks a list under "Tests to implement" or "Flows to test".')
+            return status, summary
+        row = self.store.task(task_id)
+        if status == "ok" and role == "reviewer":
+            missed = [f"{key} ({checks.get(key, 'missing')})" for key, _ in checklist(task.get("desc", ""))
+                      if checks.get(key) != "pass"]
+            if missed:
+                status, summary = "fail", f"Not passed: {', '.join(missed)}. {summary}".strip()
+        if status == "ok" and role in ("coder", "simplifier"):
+            problem = self.git_problem(row, needs_commits=role == "coder")
+            if problem:
+                status, summary = "fail", problem
+        if status == "ask":
+            self.ask_human(task_id, summary or f"The {role} has a question.")
+        elif status == "fail":
+            self.failed_loop(row, role, summary or f"The {role} failed without saying why.")
+        elif role == "coder":
+            text = summary or "Done."
+            if task["state"] == "doing":
+                self.cli("finish", task_id, text=text)
+                task = self.board_task(task_id)
+            ours = any(n.get("by") == NAME and n.get("text") == text for n in task.get("notes") or [])
+            self.move(task_id, "review", feedback="", yolo_done=int(task["state"] == "done" and ours))
+        elif role == "reviewer":
+            self.move(task_id, "simplify")
+        elif role == "simplifier":
+            self.move(task_id, "retest")
+        else:
+            if task["state"] == "review":
+                self.cli("note", task_id, text="Reviewed, simplified and retested. Mark it done to accept it; "
+                                               "its branch is not pushed or merged yet.")
+            self.move(task_id, "ready", reviewed=1)
+        return status, summary
+
+    def git_problem(self, row, needs_commits):
+        try:
+            dirty = git(row["worktree"], "status", "--porcelain")
+            if dirty:
+                return "Uncommitted files are left in the worktree:\n" + dirty[:800]
+            if git(row["worktree"], "rev-parse", "--abbrev-ref", "HEAD") != row["branch"]:
+                return f"The worktree left its branch {row['branch']}."
+            if needs_commits and git(row["worktree"], "rev-list", "--count",
+                                     f"{self.config['base_branch']}..HEAD") == "0":
+                return "Nothing was committed on the branch."
+        except (FlowError, OSError) as e:
+            return f"The worktree could not be checked: {e}"
+        return None
+
+    def failed_loop(self, row, role, reason):
+        task_id, loops = row["task_id"], row["loops"] + 1
+        if loops >= self.config["max_loops"]:
+            self.ask_human(task_id, f"{loops} attempts failed. The last one, by the {role}: {reason[:1500]}\n"
+                                    "Reply with what to change to let it try again.", loops)
+            return
+        if self.board_task(task_id)["state"] == "review":
+            self.send_back(task_id, f"({role}) {reason[:3000]}")
+        self.move(task_id, "code", loops=loops, feedback=f"{role}: {reason}")
+
+    def ask_human(self, task_id, question, loops=None):
+        task = self.board_task(task_id)
+        row = self.store.task(task_id)
+        if task and task["state"] == "review" and row:
+            self.send_back(task_id, "The dispatcher needs you, see the question below.")
+            task = self.board_task(task_id)
+        if task and task["state"] == "doing":
+            if not kanvas.open_question(task):
+                self.cli("ask", task_id, text=question)
+        elif task and task["state"] != "done":
+            self.note_once(task_id, question)
+        self.event(task_id, "needs the human", question)
+        if row:
+            self.move(task_id, "needs_human", loops=row["loops"] if loops is None else loops)
+
+    def resume(self, task_id):
+        self.reload()
+        row = self.store.task(task_id)
+        if not row:
+            raise FlowError(f"{task_id} is not tracked")
+        if row["stage"] not in ("needs_human", "held"):
+            raise FlowError(f"{task_id} is at stage '{row['stage']}'; only a stopped task can be resumed")
+        self.move(row["task_id"], "queued", loops=0, started=0, creating=0)
+
+    def run_forever(self):
+        while True:
+            try:
+                self.tick()
+            except kanvas.KanvasError as e:
+                self.out(f"Board: {e}")
+            time.sleep(self.config["poll_seconds"])
+
+
+def resolve_board(path):
+    value = path or os.environ.get("KANVAS_BOARD")
+    if value and not os.path.isabs(value):
+        raise FlowError(f"Give the board as an absolute path, not '{value}'")
+    value = value or kanvas.find_board()
+    if not value or not os.path.isfile(value):
+        raise FlowError("No board found: set KANVAS_BOARD or pass --board with its absolute path")
+    return value
+
+
+def main_worktree(folder):
+    return os.path.normpath(git(folder, "worktree", "list", "--porcelain").splitlines()[0][len("worktree "):])
+
+
+def build(args):
+    board = resolve_board(args.board)
+    repo = main_worktree(args.repo or os.path.dirname(board))
+    path = os.path.abspath(args.config) if args.config else os.path.join(repo, CONFIG_FILE)
+    if not args.config and not os.path.isfile(path):
+        path = None
+    config = load_config(path)
+    state = os.path.abspath(args.state or default_state_dir(board, repo))
+    if (os.path.realpath(state) + os.sep).startswith(os.path.realpath(repo) + os.sep):
+        raise FlowError("The state folder must be outside the repository")
+    command = config["orca_command"]
+
+    def call(arguments):
+        return orca_call(command, arguments)
+
+    runners = {"orca": OrcaRunner(call, command), "command": CommandRunner()}
+    workspaces = OrcaWorkspaces(repo, config["base_branch"], call)
+    return Dispatcher(config, board, repo, state, workspaces, runners, config_path=path)
+
+
+def print_status(flow):
+    print(f"State: {flow.state_dir}")
+    for row in flow.store.rows("SELECT * FROM tasks ORDER BY task_id"):
+        print(f"{row['task_id']}  {row['stage']}  loops {row['loops']}  {row['branch'] or ''}".rstrip())
+    for run in flow.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
+        print(f"running: {run['task_id']} {run['role']} ({run['agent'] or 'tests'})")
+    for event in reversed(flow.store.rows("SELECT * FROM events ORDER BY id DESC LIMIT 15")):
+        print(f"{time.strftime('%m-%d %H:%M', time.localtime(event['at']))}  {event['task_id']}  {event['kind']}")
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["_exec"]:
+        return exec_command(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="kanvas_flow.py",
+        description="Run agents on approved Kanvas tasks, each in its own worktree and branch. "
+                    "Pull requests, CI and merging are not automated, so a task with dependencies is not started.")
+    parser.add_argument("--board", help="absolute path of the shared kanvas.json (default: $KANVAS_BOARD)")
+    parser.add_argument("--repo", help="repository the worktrees belong to (default: the board's)")
+    parser.add_argument("--config", help=f"settings (default: {CONFIG_FILE} in the repository)")
+    parser.add_argument("--state", help="folder for the database and results (default: in your user state folder)")
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+    run = sub.add_parser("run", help="watch the board and dispatch")
+    run.add_argument("--once", action="store_true", help="one pass, then exit")
+    sub.add_parser("status", help="tasks, runs and the latest events")
+    logs = sub.add_parser("logs", help="what a task's agents printed")
+    logs.add_argument("id")
+    resume = sub.add_parser("resume", help="let a stopped task try again")
+    resume.add_argument("id")
+    sub.add_parser("env", help="print the line that points a shell's agents at the shared board")
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 1
+    try:
+        if args.command == "env":
+            board = resolve_board(args.board)
+            print(f"$env:KANVAS_BOARD = '{board}'" if os.name == "nt" else f"export KANVAS_BOARD={shlex.quote(board)}")
+            return 0
+        flow = build(args)
+        try:
+            if args.command == "run":
+                lock = try_lock(os.path.join(flow.state_dir, "dispatcher.lock"))
+                if not lock:
+                    raise FlowError("Another dispatcher is already running for this board")
+                print(f"Board: {flow.board_path}\nState: {flow.state_dir}\n"
+                      f"Config: {flow.config_path or 'built-in defaults'}", flush=True)
+                try:
+                    flow.tick() if args.once else flow.run_forever()
+                except KeyboardInterrupt:
+                    print("Stopped. Agents already started keep running; start again to collect them.")
+                finally:
+                    lock.close()
+            elif args.command == "resume":
+                flow.resume(args.id.upper())
+            elif args.command == "status":
+                print_status(flow)
+            else:
+                for row in flow.store.rows("SELECT * FROM logs WHERE run_key LIKE ? ORDER BY id",
+                                           args.id.upper() + ":%"):
+                    print(f"--- {row['run_key']}\n{row['text']}")
+        finally:
+            flow.close()
+    except (FlowError, kanvas.KanvasError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
