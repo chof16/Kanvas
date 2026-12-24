@@ -248,6 +248,39 @@ Text arguments also accept `--stdin` and `--file PATH`, read as UTF-8 on every p
 
 Writes take a short lock and replace the file atomically, so several agents and the browser can work at the same time without losing changes.
 
+## Automation with Kanvas Flow
+
+`kanvas_flow.py`, added in this fork, runs agents on the board's approved tasks. It needs [Orca](https://github.com/stablyai/orca), git and Python 3.8 or later, and runs from a checkout of this repository.
+
+```bash
+python kanvas_flow.py --board /absolute/path/to/kanvas.json run
+```
+
+For each approved, unblocked task it creates one worktree and one branch, `tarea/<ID>-<slug>`, moves the task to Doing, and runs these roles in turn:
+
+| Role | When | Then |
+|------|------|------|
+| Planner | on a proposal, and again when you ask for changes | you approve the proposal |
+| Coder | task in Doing | the task goes to Review |
+| Reviewer | task in Review | on to Simplifier, or sent back to Coder |
+| Simplifier | after the review passes | retest with `test_command` |
+
+A task is picked up only when its description has two lists, under `## Tests to implement` and `## Flows to test`; approving the task approves them, and the Reviewer has to pass every item. After the retest you mark the task done. After 3 failed attempts, or when it cannot go on, the task shows that it waits for you: reply with a note to let it try again. **Send back** restarts the Coder in the same worktree. Moving a running task yourself stops its agent.
+
+Pull requests, CI and merging are not automated yet. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
+
+| Command | What it does |
+|---------|--------------|
+| `run [--once]` | Watch the board and dispatch; `--once` makes one pass |
+| `status` | Tasks, running agents and recent events |
+| `logs ID` | What a task's agents printed |
+| `resume ID` | Let a stopped task try again |
+| `env` | Print the line that sets `KANVAS_BOARD`, so agents you start yourself use the same board |
+
+Runs, events and logs are kept in SQLite in your user state folder (`~/.local/state/kanvas-flow/` on Linux; `KANVAS_FLOW_HOME` changes it), never in the repository. Restarting it collects the agents already running and starts nothing twice.
+
+`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests) and, for each role, `runner`, `agent`, `model` and `effort`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. Changes to the file apply from the next run of an agent. The role prompts are plain Markdown in `skills/`.
+
 ## File format
 
 ```json
@@ -312,7 +345,7 @@ Card colors become states, groups come from the canvas groups, arrows become dep
 python -m unittest discover -s tests -v
 ```
 
-The suite is standard library only; one test also runs the browser's serializer under Node.js when it is installed, to check that both sides write identical files. Contributor notes are in [AGENTS.md](AGENTS.md).
+The suite is standard library only, and the browser tests run Chrome with its sandbox on; one test also runs the browser's serializer under Node.js when it is installed, to check that both sides write identical files. Contributor notes are in [AGENTS.md](AGENTS.md).
 
 ## License
 

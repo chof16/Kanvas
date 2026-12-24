@@ -33,6 +33,8 @@ You may propose tasks and groups, start ready tasks, finish or pause tasks in pr
 
 A task the human started in the board is theirs: leave it unless they ask you to work on it. Then `start ID -m "Plan: ..."` takes it over and records you as the one working on it. A task another agent started stays with that agent.
 
+A board may also be run by `kanvas-flow`, a dispatcher that starts agents on approved tasks. If it started you, follow its prompt: it names the board, moves the task between states and reads your result file, so do not `start`, `finish` or `pause` it yourself.
+
 The human can also ask for changes to a proposal in the board. `status` then marks it `(changes requested: ...)`, and `show ID` has the request in its notes. Revise the proposal with `edit ID`, passing `-m` with what you changed; that note answers the request, and the mark goes.
 
 ### YOLO
@@ -79,7 +81,7 @@ EOF
 
 `deps` takes task IDs or the titles of earlier tasks in the same batch. A batch is all or nothing. Everything arrives as proposals; ask the human to approve them in the board.
 
-Give each task a `desc` that says what it achieves and what finished means, since the human approves the proposal from it and later reviews the work against it. Groups are areas of work; a group's ID prefix starts every task ID in it (`RS-01`). A new task takes the highest number in its group plus one, so the ID of a rejected or deleted task can come back on the next one: check the title before acting on an old ID.
+Give each task a `desc` that says what it achieves and what finished means, since the human approves the proposal from it and later reviews the work against it. End it with two lists, under `## Tests to implement` and `## Flows to test`; approving the proposal approves them, and `kanvas-flow` does not start a task without both. Groups are areas of work; a group's ID prefix starts every task ID in it (`RS-01`). A new task takes the highest number in its group plus one, so the ID of a rejected or deleted task can come back on the next one: check the title before acting on an old ID.
 
 ## Writing for the human
 
