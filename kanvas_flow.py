@@ -22,6 +22,8 @@ PROMPT_DIR = os.path.join(HERE, "skills")
 NAME = "kanvas-flow"
 CONFIG_FILE = "kanvas-flow.json"
 BRANCH_PREFIX = "tarea/"
+SOURCE_FILE = "source.json"
+SUMMARY_REQUIRED = ("planner", "simplifier")
 
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
 ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
@@ -32,7 +34,8 @@ ITEM_RE = re.compile(r"^ ?(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)$")
 NO_LISTS = ('Not started: the description needs two lists, under "Tests to implement" and "Flows to test". '
             "Add them and the dispatcher starts it.")
 
-DEFAULT_ROLE = {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high"}
+DEFAULT_ROLE = {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high",
+                "reader": "claude-haiku-5-5"}
 DEFAULTS = {
     "parallel": 2,
     "max_loops": 3,
@@ -42,6 +45,7 @@ DEFAULTS = {
     "idle_grace_seconds": 900,
     "run_timeout_seconds": 7200,
     "test_command": [],
+    "share_summaries": False,
     "orca_command": "orca",
     "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
 }
@@ -72,12 +76,16 @@ def load_config(path=None):
         config.update(data)
         for role, settings in roles.items():
             if settings.get("agent", DEFAULT_ROLE["agent"]) != DEFAULT_ROLE["agent"]:
-                config["roles"][role].update(model="", effort="")
+                config["roles"][role].update(model="", effort="", reader="")
             config["roles"][role].update(settings)
     for key in ("parallel", "max_loops"):
         if not isinstance(config[key], int) or config[key] < 1:
             raise FlowError(f"'{key}' must be a whole number of 1 or more")
+    if not isinstance(config["share_summaries"], bool):
+        raise FlowError("'share_summaries' must be true or false")
     for role, settings in config["roles"].items():
+        if not all(isinstance(value, str) for value in settings.values()):
+            raise FlowError(f"Role {role}: every setting must be text")
         if settings["effort"] and not settings["model"]:
             raise FlowError(f"Role {role}: 'effort' needs a 'model'")
     return config
@@ -345,7 +353,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE TABLE IF NOT EXISTS runs (
     key TEXT PRIMARY KEY, task_id TEXT NOT NULL, born TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL,
     runner TEXT NOT NULL, agent TEXT, model TEXT, effort TEXT, handle TEXT, cwd TEXT NOT NULL,
-    result_path TEXT NOT NULL, summary TEXT, started REAL NOT NULL, idle_since REAL, ended REAL
+    result_path TEXT NOT NULL, summary TEXT, started REAL NOT NULL, idle_since REAL, ended REAL, head TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_task ON runs (task_id) WHERE state IN ('starting', 'running');
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at REAL, task_id TEXT, run_key TEXT, kind TEXT, detail TEXT);
@@ -403,13 +411,19 @@ class Store:
 
 class Dispatcher:
     def __init__(self, config, board, repo, state_dir, workspaces, runners, clock=time.time, out=print,
-                 config_path=None):
+                 config_path=None, library=None):
         self.board_path, self.repo, self.state_dir = board, repo, state_dir
+        self.summaries = os.path.join(state_dir, "summaries")
+        self.library = library or os.path.join(state_root(), "library")
+        digest = hashlib.sha1(os.path.realpath(repo).encode("utf-8")).hexdigest()[:10]
+        self.project = f"{os.path.basename(repo)}-{digest}"
         self.workspaces, self.runners, self.clock, self.out = workspaces, runners, clock, out
         self.config_path, self.config_stamp = config_path, self.stamp(config_path)
         self.config = self.checked(config)
         self.store = Store(state_dir)
         self.board = None
+        os.makedirs(self.summaries, exist_ok=True)
+        self.published = False
 
     def close(self):
         self.store.close()
@@ -437,7 +451,42 @@ class Dispatcher:
             self.event("config", "not reloaded", str(e))
             return
         self.workspaces.base = self.config["base_branch"]
+        self.publish()
         self.event("config", "reloaded")
+
+    def publish(self):
+        self.published = True
+        target = os.path.join(self.library, self.project)
+        if not (self.config["share_summaries"] and self.config_path):
+            shutil.rmtree(target, ignore_errors=True)
+            return
+        names = os.listdir(self.summaries)
+        if not names:
+            return
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, SOURCE_FILE), "w", encoding="utf-8") as f:
+            json.dump({"config": self.config_path}, f)
+        for name in names:
+            shutil.copyfile(os.path.join(self.summaries, name), os.path.join(target, name))
+
+    def shared_by_others(self):
+        folders = []
+        for name in sorted(os.listdir(self.library)) if os.path.isdir(self.library) else []:
+            folder = os.path.join(self.library, name)
+            try:
+                source = json.loads(kanvas.read_text_file(os.path.join(folder, SOURCE_FILE)))["config"]
+                if name != self.project and load_config(source)["share_summaries"]:
+                    folders.append(folder)
+            except (OSError, ValueError, KeyError, TypeError, FlowError):
+                continue
+        return folders
+
+    def save_reading(self, run, reading):
+        header = [f"# {run['task_id']} {run['role']}", "", f"- Project: {os.path.basename(self.repo)}",
+                  f"- Repository: {self.repo}", f"- Commit: {run['head']}", "", reading, ""]
+        with open(os.path.join(self.summaries, f"{run['task_id']}-{run['role']}.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(header))
+        self.publish()
 
     def reload(self):
         self.board = kanvas.load_board(self.board_path)
@@ -499,6 +548,8 @@ class Dispatcher:
     def tick(self):
         self.reload_config()
         self.reload()
+        if not self.published:
+            self.publish()
         for row in self.store.rows("SELECT * FROM tasks"):
             self.guard(row["task_id"], self.follow_board, row["task_id"])
         for run in self.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
@@ -697,12 +748,13 @@ class Dispatcher:
             runner = settings["runner"]
         spec = RunSpec(key, task["id"], role, settings["agent"], settings["model"], settings["effort"], cwd,
                        "" if command else self.prompt(task, role, settings, cwd, result, row), result, command)
+        head = "" if command else git(cwd, "rev-parse", "HEAD")
         if os.path.exists(result):
             os.remove(result)
         self.store.write("INSERT INTO runs (key, task_id, born, role, state, runner, agent, model, effort, cwd, "
-                         "result_path, started) VALUES (?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?)",
+                         "result_path, started, head) VALUES (?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?)",
                          key, task["id"], born, role, runner, spec.agent, spec.model, spec.effort, cwd, result,
-                         self.clock())
+                         self.clock(), head)
         self.event(task["id"], f"{role} starting", run=key)
         try:
             handle = self.runners[runner].start(spec)
@@ -737,6 +789,7 @@ class Dispatcher:
             lines += ["", "Latest notes on the board:", ""] + notes
         if role == "coder" and row and row["feedback"]:
             lines += ["", "Fix this first:", "", row["feedback"][:4000]]
+        lines += self.reading_lines(settings["reader"])
         lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
                   f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
         if role == "planner":
@@ -748,12 +801,33 @@ class Dispatcher:
                   f"    {result}", ""]
         if role == "reviewer":
             example = ", ".join(f'"{key}": "pass"' for key, _ in checks)
-            lines += [f'    {{"status": "ok", "summary": "...", "checks": {{{example}}}}}', "",
+            lines += [f'    {{"status": "ok", "summary": "...", "reading": "...", "checks": {{{example}}}}}', "",
                       'Give every ID above "pass", "fail" or "not run". Only "pass" for all of them lets the task go on.']
         else:
-            lines.append('    {"status": "ok", "summary": "..."}')
-        lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).', ""]
+            lines.append('    {"status": "ok", "summary": "...", "reading": "..."}')
+        needed = "Required" if role in SUMMARY_REQUIRED else "Optional"
+        lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).',
+                  f'reading is the Markdown summary of the files you read, naming each file. {needed}.', ""]
         return "\n".join(lines)
+
+    def reading_lines(self, reader):
+        lines = ["", "## Reading files", ""]
+        if reader:
+            lines.append(f"- When you need to read files, hand the reading to a subagent running {reader} and ask it "
+                         "for a summary. If your tool cannot start subagents, read them yourself.")
+        else:
+            lines.append("- Read the files you need yourself.")
+        lines += ["- A summary helps you find things. It is not proof.",
+                  f"- Earlier summaries of this project: {self.summaries}"]
+        others = self.shared_by_others()
+        if others:
+            lines.append("- Summaries that other projects share, to find code worth reusing:")
+            lines += [f"    - {folder}" for folder in others]
+        lines.append("- Each summary names the repository and commit it describes. It is out of date for a file that "
+                     "changed since. Check with `git -C FOLDER diff --name-only COMMIT -- FILE`, where FOLDER is your "
+                     "own folder for this project and the named repository for another one. If git does not know the "
+                     "commit, it is out of date.")
+        return lines
 
     def spec_of(self, run):
         return RunSpec(run["key"], run["task_id"], run["role"], run["agent"], run["model"], run["effort"], run["cwd"],
@@ -768,12 +842,13 @@ class Dispatcher:
             if data["status"] not in ("ok", "fail", "ask"):
                 raise ValueError("unknown status")
             checks = data.get("checks")
-            summary = str(data.get("summary") or "").replace("\r\n", "\n").strip()
-            return data["status"], summary, checks if isinstance(checks, dict) else {}
+            summary, reading = (str(data.get(key) or "").replace("\r\n", "\n").strip()
+                                for key in ("summary", "reading"))
+            return data["status"], summary, checks if isinstance(checks, dict) else {}, reading
         except (OSError, ValueError, KeyError, TypeError) as e:
             if time.time() - os.path.getmtime(path) < 30:
                 return None
-            return "fail", f"The result file is not valid: {e}", {}
+            return "fail", f"The result file is not valid: {e}", {}, ""
 
     def check_run(self, key):
         run = self.store.row("SELECT * FROM runs WHERE key = ?", key)
@@ -799,7 +874,7 @@ class Dispatcher:
             result = self.read_result(run)
             if result:
                 return self.finish_run(run, *result)
-            return self.finish_run(run, "fail", "It ended without writing a result file.", {})
+            return self.finish_run(run, "fail", "It ended without writing a result file.")
         if status == "idle":
             since = run["idle_since"] if run["idle_since"] is not None else self.clock()
             self.store.update("runs", key, idle_since=since)
@@ -814,12 +889,12 @@ class Dispatcher:
 
     def stop(self, run, runner, reason):
         if runner.close(run["handle"]):
-            return self.finish_run(run, "fail", reason, {})
+            return self.finish_run(run, "fail", reason)
         with self.store.atomic():
             self.end_run(run, "lost", reason)
             self.ask_human(run["task_id"], f"{reason} Its {run['role']} could not be closed: close it, then reply.")
 
-    def finish_run(self, run, status, summary, checks):
+    def finish_run(self, run, status, summary, checks=None, reading=""):
         runner = self.runners[run["runner"]]
         log = ""
         if run["handle"]:
@@ -829,10 +904,12 @@ class Dispatcher:
             if log:
                 self.store.write("INSERT INTO logs (at, run_key, text) VALUES (?, ?, ?)",
                                  self.clock(), run["key"], log[-20000:])
-            status, summary = self.apply_result(run, status, summary, checks)
+            if reading:
+                self.save_reading(run, reading)
+            status, summary = self.apply_result(run, status, summary, checks or {}, reading)
             self.end_run(run, "succeeded" if status == "ok" else "failed", summary)
 
-    def apply_result(self, run, status, summary, checks):
+    def apply_result(self, run, status, summary, checks, reading):
         task_id, role = run["task_id"], run["role"]
         task = self.board_task(task_id)
         if not task or str(task.get("at") or "") != run["born"]:
@@ -840,9 +917,14 @@ class Dispatcher:
         if role == "planner":
             if status == "ask":
                 self.ask_human(task_id, summary or "The planner has a question.")
-            elif status == "ok" and task["state"] == "proposed" and not checklist(task.get("desc", "")):
-                status, summary = "fail", "The planner did not add both lists."
-                self.note_once(task_id, 'This proposal still lacks a list under "Tests to implement" or "Flows to test".')
+            elif status == "ok" and task["state"] == "proposed":
+                if not checklist(task.get("desc", "")):
+                    status, summary = "fail", "The planner did not add both lists."
+                    self.note_once(task_id, 'This proposal still lacks a list under "Tests to implement" or '
+                                            '"Flows to test".')
+                elif not reading:
+                    status, summary = "fail", "The planner left no summary of what it read."
+                    self.note_once(task_id, "The Planner left no summary of the code it read for this proposal.")
             return status, summary
         row = self.store.task(task_id)
         if status == "ok" and role == "reviewer":
@@ -850,6 +932,8 @@ class Dispatcher:
                       if checks.get(key) != "pass"]
             if missed:
                 status, summary = "fail", f"Not passed: {', '.join(missed)}. {summary}".strip()
+        if status == "ok" and role == "simplifier" and not reading:
+            status, summary = "fail", "No summary of the files read was left in the result file."
         if status == "ok" and role in ("coder", "simplifier"):
             problem = self.git_problem(row, needs_commits=role == "coder")
             if problem:

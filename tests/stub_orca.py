@@ -153,7 +153,8 @@ def agent(prompt_path, log, name):
         summary = "Looks right." if status == "ok" else "The file needs a fix."
     print(f"{role} for {task}: {status}")
     with open(result + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"status": status, "summary": summary, "checks": checks}, f)
+        json.dump({"status": status, "summary": summary, "checks": checks,
+                   "reading": f"{role} read {task}: nothing to reuse yet."}, f)
     os.replace(result + ".tmp", result)
 
 

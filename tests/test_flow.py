@@ -1,3 +1,4 @@
+import atexit
 import contextlib
 import io
 import json
@@ -18,6 +19,9 @@ import kanvas  # noqa: E402
 import kanvas_flow as flow  # noqa: E402
 from test_kanvas import task, write_board  # noqa: E402
 
+FLOW_HOME = tempfile.mkdtemp(prefix="kanvas-flow-home-")
+os.environ["KANVAS_FLOW_HOME"] = FLOW_HOME
+atexit.register(shutil.rmtree, FLOW_HOME, True)
 FLOW = os.path.join(ROOT, "kanvas_flow.py")
 STUB = os.path.join(ROOT, "tests", "stub_orca.py")
 DESC = """What it does.
@@ -109,7 +113,8 @@ class FlowCase(unittest.TestCase):
     def dispatcher(self, runners=None):
         made = flow.Dispatcher(self.config, self.board_path, self.repo, self.state, self.workspaces,
                                runners or {"fake": self.runner, "command": flow.CommandRunner()},
-                               clock=lambda: self.now, out=lambda line: None)
+                               clock=lambda: self.now, out=lambda line: None,
+                               library=os.path.join(self.dir, "library"))
         self.dispatchers.append(made)
         return made
 
@@ -150,11 +155,11 @@ class FlowCase(unittest.TestCase):
         git(cwd, "add", "-A")
         git(cwd, "commit", "-qm", "work")
 
-    def report(self, spec, status="ok", summary="Done.", checks=None):
+    def report(self, spec, status="ok", summary="Done.", checks=None, reading="What already exists."):
         if checks is None:
             checks = {key: "pass" for key, _ in flow.checklist(self.get(spec.task_id).get("desc", ""))}
         with open(spec.result_path, "w", encoding="utf-8") as f:
-            json.dump({"status": status, "summary": summary, "checks": checks}, f)
+            json.dump({"status": status, "summary": summary, "checks": checks, "reading": reading}, f)
 
     def play(self, d, tid, status="ok", **kw):
         spec = self.spec(tid)
@@ -287,6 +292,26 @@ class UnitTests(unittest.TestCase):
                         "## Tests to implement\n- one\n## Flows to test\nnone yet\n"):
             with self.subTest(desc=missing):
                 self.assertEqual(flow.checklist(missing), [])
+
+    def test_25_each_role_has_a_reader_model_setting(self):
+        config = flow.load_config()
+        self.assertEqual({s["reader"] for s in config["roles"].values()}, {"claude-haiku-5-5"})
+        self.assertEqual(flow.load_config(os.path.join(ROOT, "kanvas-flow.json"))["roles"], config["roles"])
+        self.assertFalse(config["share_summaries"])
+        folder = tempfile.mkdtemp(prefix="kanvas-flow-config-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "config.json")
+
+        def load(data):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            return flow.load_config(path)
+
+        roles = load({"roles": {"coder": {"agent": "codex"}, "planner": {"agent": "codex", "reader": "small"}}})["roles"]
+        self.assertEqual((roles["coder"]["reader"], roles["planner"]["reader"]), ("", "small"))
+        for wrong in ({"roles": {"coder": {"reader": 1}}}, {"share_summaries": "yes"}):
+            with self.assertRaises(flow.FlowError):
+                load(wrong)
 
 
 class PipelineTests(FlowCase):
@@ -739,6 +764,137 @@ class PipelineTests(FlowCase):
         d.tick()
         d.tick()
         self.assertEqual(self.roles("DV-01"), ["coder"])
+
+
+class ReaderTests(FlowCase):
+    def configured(self, share, repo=None, board=None, folder=None, runner=None):
+        folder = folder or self.dir
+        path = os.path.join(folder, "config.json")
+        self.save_config(path, share)
+        workspaces = FakeWorkspaces(repo, os.path.join(folder, "worktrees")) if repo else self.workspaces
+        made = flow.Dispatcher(flow.load_config(path), board or self.board_path, repo or self.repo,
+                               os.path.join(folder, "state"), workspaces,
+                               {"fake": runner or self.runner, "command": flow.CommandRunner()},
+                               clock=lambda: self.now, out=lambda line: None, config_path=path,
+                               library=os.path.join(self.dir, "library"))
+        self.dispatchers.append(made)
+        return made
+
+    def save_config(self, path, share):
+        roles = {role: {"runner": "fake"} for role in flow.AGENT_ROLES}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"base_branch": "main", "start_grace_seconds": 0, "share_summaries": share, "roles": roles}, f)
+
+    def second_project(self):
+        folder = os.path.join(self.dir, "second")
+        os.makedirs(folder)
+        repo = make_repo(folder)
+        board = os.path.join(repo, "kanvas.json")
+        write_board(board, {"kanvas": 1, "title": "Second", "groups": [{"id": "DV", "name": "Development"}],
+                            "tasks": [self.ready("DV-01")]})
+        runner = FakeRunner()
+        self.configured(False, repo, board, folder, runner).tick()
+        return runner.started[0].prompt
+
+    def summary(self, name):
+        with open(os.path.join(self.state, "summaries", name), encoding="utf-8") as f:
+            return f.read()
+
+    def every_role(self):
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
+        d = self.dispatcher()
+        d.tick()
+        planner = self.play(d, "DV-02", reading="Planner read the tree.")
+        coder = self.play(d, "DV-01", reading="Coder read the tree.")
+        reviewer = self.play(d, "DV-01", reading="")
+        simplifier = self.play(d, "DV-01", reading="Simplifier read the tree.")
+        self.assertEqual([s.role for s in (planner, coder, reviewer, simplifier)],
+                         ["planner", "coder", "reviewer", "simplifier"])
+        return planner, coder, reviewer, simplifier
+
+    def test_26_every_role_delegates_its_reading(self):
+        specs = self.every_role()
+        for spec in specs:
+            self.assertIn("hand the reading to a subagent running claude-haiku-5-5", spec.prompt, spec.role)
+            self.assertIn(os.path.join(self.state, "summaries"), spec.prompt, spec.role)
+        self.assertIn("what each changed file does and what needs refactoring", specs[3].prompt)
+
+    def test_27_summaries_are_kept_by_project_and_task(self):
+        self.every_role()
+        for name, text in (("DV-02-planner.md", "Planner read the tree."), ("DV-01-coder.md", "Coder read the tree."),
+                           ("DV-01-simplifier.md", "Simplifier read the tree.")):
+            saved = self.summary(name)
+            self.assertIn(text, saved)
+            self.assertIn(f"- Repository: {self.repo}", saved)
+
+    def test_28_who_must_leave_a_summary(self):
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc=DESC))
+        d = self.dispatcher()
+        d.tick()
+        self.play(d, "DV-02", reading="")
+        self.assertIn("The Planner left no summary", self.notes("DV-02")[-1])
+        self.play(d, "DV-01", reading="")
+        self.assertEqual(self.get("DV-01")["state"], "review")
+        self.play(d, "DV-01", reading="")
+        self.assertEqual(self.spec("DV-01").role, "simplifier")
+        self.play(d, "DV-01", reading="")
+        self.assertEqual(self.spec("DV-01").role, "coder")
+        self.assertIn("No summary of the files read", self.spec("DV-01").prompt)
+
+    def test_29_sharing_is_off_until_a_project_turns_it_on(self):
+        self.put(self.ready("DV-01"))
+        first = self.configured(False)
+        self.to_review(first, "DV-01")
+        library = os.path.join(self.dir, "library")
+        self.assertNotIn(library, self.second_project())
+
+    def test_29_a_shared_project_is_offered_until_turned_off(self):
+        self.put(self.ready("DV-01"))
+        first = self.configured(True)
+        self.to_review(first, "DV-01")
+        shared = os.path.join(self.dir, "library", first.project)
+        self.assertEqual(sorted(os.listdir(shared)), ["DV-01-coder.md", "source.json"])
+        self.assertNotIn(shared, self.spec("DV-01").prompt)
+        self.assertIn(shared, self.second_project())
+        flow.Dispatcher(self.config, self.board_path, self.repo, first.state_dir, self.workspaces,
+                        {"fake": self.runner}, library=first.library).close()
+        self.assertTrue(os.path.isdir(shared))
+        shutil.rmtree(shared)
+        self.configured(True).tick()
+        self.assertTrue(os.path.isdir(shared))
+        self.save_config(first.config_path, False)
+        shutil.rmtree(os.path.join(self.dir, "second"))
+        self.assertNotIn(shared, self.second_project())
+        first.tick()
+        self.assertFalse(os.path.exists(shared))
+
+    def test_30_without_a_reader_model_agents_read_for_themselves(self):
+        self.config["roles"]["coder"]["reader"] = ""
+        self.put(self.ready("DV-01"))
+        d = self.dispatcher()
+        d.tick()
+        self.assertIn("Read the files you need yourself.", self.spec("DV-01").prompt)
+        self.assertNotIn("subagent", self.spec("DV-01").prompt)
+        self.play(d, "DV-01")
+        self.assertEqual(self.get("DV-01")["state"], "review")
+
+    def test_31_summaries_never_replace_reading_what_you_judge_or_edit(self):
+        _, coder, reviewer, simplifier = self.every_role()
+        self.assertIn("Read the actual diff of the branch against where it started yourself.", reviewer.prompt)
+        self.assertIn("Never judge it from a summary.", reviewer.prompt)
+        for spec in (coder, simplifier):
+            self.assertIn("Read a file yourself before you edit it", spec.prompt, spec.role)
+
+    def test_32_a_summary_records_the_commit_it_describes(self):
+        self.put(self.ready("DV-01"))
+        d = self.dispatcher()
+        d.tick()
+        before = git(self.spec("DV-01").cwd, "rev-parse", "HEAD")
+        spec = self.play(d, "DV-01")
+        self.assertIn(f"- Commit: {before}", self.summary("DV-01-coder.md"))
+        self.assertEqual(git(spec.cwd, "diff", "--name-only", before, "--", "work.txt").strip(), "work.txt")
+        for expected in ("It is out of date for a file that changed since", "diff --name-only COMMIT -- FILE"):
+            self.assertIn(expected, self.spec("DV-01").prompt)
 
 
 @unittest.skipIf(os.name == "nt", "the stub orca program is a shell script")
