@@ -277,9 +277,13 @@ Pull requests, CI and merging are not automated yet. So nothing counts as merged
 | `resume ID` | Let a stopped task try again |
 | `env` | Print the line that sets `KANVAS_BOARD`, so agents you start yourself use the same board |
 
+Every role is told to hand file reading to a subagent on its `reader` model (`claude-haiku-5-5` for Claude; empty for another agent until you set it, and then the agent reads for itself). What it reports about the code is kept as Markdown in the state folder, with the commit it describes, so later runs can find code to reuse; the prompts treat it as out of date for files changed since, and the Reviewer still reads the diff itself. Planner and Simplifier must leave that summary.
+
+Summaries stay private to their project unless its `kanvas-flow.json` sets `share_summaries` to `true`. Then agents working on your other projects are pointed to them. Turning it off stops that at once.
+
 Runs, events and logs are kept in SQLite in your user state folder (`~/.local/state/kanvas-flow/` on Linux; `KANVAS_FLOW_HOME` changes it), never in the repository. Restarting it collects the agents already running and starts nothing twice.
 
-`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests) and, for each role, `runner`, `agent`, `model` and `effort`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. Changes to the file apply from the next run of an agent. The role prompts are plain Markdown in `skills/`.
+`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. Changes to the file apply from the next run of an agent. The role prompts are plain Markdown in `skills/`.
 
 ## File format
 
