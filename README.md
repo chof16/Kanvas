@@ -267,6 +267,10 @@ For each approved, unblocked task it creates one worktree and one branch, `tarea
 
 A task is picked up only when its description has two lists, under `## Tests to implement` and `## Flows to test`; approving the task approves them, and the Reviewer has to pass every item. After the retest you mark the task done. After 3 failed attempts, or when it cannot go on, the task shows that it waits for you: reply with a note to let it try again. **Send back** restarts the Coder in the same worktree. Moving a running task yourself stops its agent.
 
+An agent that waits for a person, for a permission or an answer, puts one notice on its task saying which role waits and in which worktree and terminal to answer it; a card in Doing is highlighted as waiting for you until the agent goes on. Time spent waiting does not count against the run timeout.
+
+The Planner never runs in your main clone. Each run gets a temporary worktree on a `kanvas-flow/planner/` branch, removed afterwards. If it holds changes or commits, or cannot be removed, it is kept and the task says so.
+
 Pull requests, CI and merging are not automated yet. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
 
 | Command | What it does |
