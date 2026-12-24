@@ -10,7 +10,6 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript, no build step |
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
-| `skills/` | The prompts the dispatcher gives each role, in plain Markdown for any agent |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py` | Dispatcher tests, with a fake runner and a stand-in `orca` program; they start no real agent |
 | `tests/test_lint.py` | The lint step: no flag that weakens the browser, and no comments in the dispatcher's files |
@@ -32,6 +31,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 - **Never turn the browser's sandbox or web security off**, in code, tests or workflows.
 - **No comments** in `kanvas_flow.py` or in `test_flow.py`, `stub_orca.py` and `test_lint.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
+- **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
 - **Writes are safe.** Every CLI write goes through `mutate()`: lock, load, change, atomic replace. Failed commands leave the file untouched. Browser saves are compare-and-swap through the server (`If-Match`, 409 with the current board, the change is replayed).
 - **Never edit a user's existing files.** `init` only creates files that do not exist yet, apart from the skill copies it owns.
 

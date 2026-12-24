@@ -287,7 +287,22 @@ Summaries stay private to their project unless its `kanvas-flow.json` sets `shar
 
 Runs, events and logs are kept in SQLite in your user state folder (`~/.local/state/kanvas-flow/` on Linux; `KANVAS_FLOW_HOME` changes it), never in the repository. Restarting it collects the agents already running and starts nothing twice.
 
-`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. Changes to the file apply from the next run of an agent. The role prompts are plain Markdown in `skills/`.
+`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
+
+### Role skills
+
+The four role prompts are not in this repository. The dispatcher reads them from your skills folder, so all your projects share them. Before the first run, write these:
+
+| File in the skills folder | It has to tell the agent to |
+|---------------------------|-----------------------------|
+| `kanvas-planner/SKILL.md` | rewrite the proposal's description to say what the task achieves and when it is finished, ending with `## Tests to implement` (what is tested, at which level, what it proves) and `## Flows to test` (steps and expected result); change no file; `propose` the parts of an idea that is too large; report "ask" when it cannot write the lists |
+| `kanvas-coder/SKILL.md` | follow AGENTS.md; implement every approved test and flow; run the tests; commit on its branch and leave nothing uncommitted; not push, merge or change branch |
+| `kanvas-reviewer/SKILL.md` | change no file; check the branch's diff and every approved test and flow by ID; put what must be fixed in a note; report "ok" only when nothing must be |
+| `kanvas-simplifier/SKILL.md` | simplify only what the branch changed; keep every test and flow working and weaken no test; run the tests and commit; not push, merge or change branch |
+
+Each file starts with frontmatter (`name`, `description`, and `disable-model-invocation: true` so that no agent uses it unasked), which the dispatcher leaves out of the prompt. To each prompt it adds the task, its tests and flows, the latest notes, the board commands, the result file's format and the rules it depends on. To call them yourself in Claude Code, link each folder into `~/.claude/skills/`.
+
+A missing or empty skill stops `run` before any agent starts and names it. If one goes missing while it runs, that role is not started and the task says so. An edit applies from the next agent started.
 
 ## File format
 
