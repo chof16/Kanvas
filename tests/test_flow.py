@@ -23,6 +23,7 @@ FLOW_HOME = tempfile.mkdtemp(prefix="kanvas-flow-home-")
 os.environ["KANVAS_FLOW_HOME"] = FLOW_HOME
 atexit.register(shutil.rmtree, FLOW_HOME, True)
 FLOW = os.path.join(ROOT, "kanvas_flow.py")
+DEFAULT_SKILLS = flow.DEFAULTS["skills_folder"]
 STUB = os.path.join(ROOT, "tests", "stub_orca.py")
 DESC = """What it does.
 
@@ -36,6 +37,14 @@ DESC = """What it does.
 
 def git(cwd, *args):
     return flow.git(cwd, *args)
+
+
+def write_skills(folder, roles=flow.AGENT_ROLES, mark="Temporary"):
+    for role in roles:
+        os.makedirs(os.path.join(folder, f"kanvas-{role}"), exist_ok=True)
+        with open(os.path.join(folder, f"kanvas-{role}", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(f"---\nname: kanvas-{role}\ndescription: Test role.\ndisable-model-invocation: true\n---\n\n"
+                    f"# {role.title()}\n\n{mark} {role} skill.\n")
 
 
 def make_repo(folder):
@@ -99,6 +108,11 @@ class FlowCase(unittest.TestCase):
         self.board_path = os.path.join(self.repo, "kanvas.json")
         self.state = os.path.join(self.dir, "state")
         self.runner, self.now = FakeRunner(), 1000.0
+        self.skills = os.path.join(self.dir, "skills")
+        write_skills(self.skills)
+        patcher = mock.patch.dict(flow.DEFAULTS, {"skills_folder": self.skills})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.workspaces = FakeWorkspaces(self.repo, os.path.join(self.dir, "worktrees"))
         self.config = flow.load_config()
         self.config.update(base_branch="main", start_grace_seconds=0, idle_grace_seconds=10, run_timeout_seconds=100)
@@ -1088,6 +1102,111 @@ class StuckAndPlannerTests(FlowCase):
         self.assertEqual(len(d.store.rows("SELECT * FROM scratch")), 3)
 
 
+class RoleSkillTests(FlowCase):
+    def rewrite(self, role, text):
+        with open(os.path.join(self.skills, f"kanvas-{role}", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def missing(self, tid, role):
+        return [text for text in self.notes(tid) if f"skill kanvas-{role} is missing or empty" in text]
+
+    def test_37_each_role_is_loaded_from_the_global_folder(self):
+        self.assertEqual(DEFAULT_SKILLS, "~/.agents/skills")
+        home = os.path.join(self.dir, "home")
+        write_skills(os.path.join(home, ".agents", "skills"), mark="Global")
+        self.config["skills_folder"] = DEFAULT_SKILLS
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            specs = ReaderTests.every_role(self)
+        for spec in specs:
+            self.assertTrue(spec.prompt.startswith(f"# {spec.role.title()}\n\nGlobal {spec.role} skill.\n\n## "),
+                            spec.prompt[:200])
+            self.assertNotIn("disable-model-invocation", spec.prompt)
+            self.assertNotIn("\n---\n", spec.prompt)
+
+    def test_38_another_folder_can_be_set_in_the_config(self):
+        other = os.path.join(self.dir, "other-skills")
+        write_skills(other, mark="Other")
+        path = os.path.join(self.dir, "config.json")
+
+        def load(folder):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"skills_folder": folder}, f)
+            return flow.load_config(path)["skills_folder"]
+
+        self.assertEqual(load(other), other)
+        self.assertEqual(load("~/elsewhere"), "~/elsewhere")
+        self.assertEqual(flow.skill_path("~/elsewhere", "retest"),
+                         os.path.join(os.path.expanduser("~/elsewhere"), "kanvas-reviewer", "SKILL.md"))
+        for wrong in ("skills", "", 5):
+            with self.assertRaises(flow.FlowError):
+                load(wrong)
+        self.assertEqual(flow.skill_body(flow.skill_path(other, "coder")), "# Coder\n\nOther coder skill.")
+        for text, body in (("No frontmatter.\n", "No frontmatter."), ("---\nname: x\nnever closed\n", ""),
+                           ("---\r\nname: x\r\n---\r\nBody\r\n", "Body"), ("---\nname: x\n---", "")):
+            self.rewrite("coder", text)
+            self.assertEqual(flow.skill_body(flow.skill_path(self.skills, "coder")), body, repr(text))
+
+    def test_39_a_missing_or_empty_skill_stops_before_any_agent(self):
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
+        shutil.rmtree(os.path.join(self.skills, "kanvas-coder"))
+        self.rewrite("reviewer", "---\nname: kanvas-reviewer\n---\n\n")
+        config = os.path.join(self.dir, "config.json")
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump({"base_branch": "main", "orca_command": os.path.join(self.dir, "no-orca")}, f)
+        with open(self.board_path, "rb") as f:
+            before = f.read()
+        args = ["--board", self.board_path, "--state", self.state, "--config", config, "run", "--once"]
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(flow.main(args), 1)
+        for role in ("coder", "reviewer"):
+            self.assertIn(f"kanvas-{role} (looked for {flow.skill_path(self.skills, role)})", err.getvalue())
+        self.assertNotIn("kanvas-planner", err.getvalue())
+        with open(self.board_path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(len(git(self.repo, "worktree", "list").splitlines()), 1)
+        self.assertEqual(self.dispatcher().store.rows("SELECT * FROM runs"), [])
+
+    def test_40_a_skill_that_goes_missing_stops_only_its_role(self):
+        self.config["parallel"] = 4
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
+        for role in ("planner", "reviewer"):
+            shutil.rmtree(os.path.join(self.skills, f"kanvas-{role}"))
+        d = self.dispatcher()
+        d.tick()
+        self.play(d, "DV-01")
+        d.tick()
+        d.tick()
+        self.assertEqual((self.roles(), self.stage(d, "DV-01")), (["coder"], "review"))
+        self.assertEqual((len(self.workspaces.created), d.store.rows("SELECT * FROM scratch")), (1, []))
+        for tid, role in (("DV-01", "reviewer"), ("DV-02", "planner")):
+            [note] = self.missing(tid, role)
+            self.assertIn(f"{self.skills}/kanvas-{role}/SKILL.md", note)
+        write_skills(self.skills, ("planner", "reviewer"))
+        d.tick()
+        self.assertEqual(sorted(self.roles()), ["coder", "planner", "reviewer"])
+        shutil.rmtree(os.path.join(self.skills, "kanvas-coder"))
+        self.put(*kanvas.load_board(self.board_path)["tasks"], self.ready("DV-03"))
+        d.tick()
+        d.tick()
+        self.assertEqual((self.roles("DV-03"), self.get("DV-03")["state"]), ([], "todo"))
+        self.assertEqual(len(self.missing("DV-03", "coder")), 1)
+        write_skills(self.skills, ("coder",))
+        d.tick()
+        self.assertEqual(self.roles("DV-03"), ["coder"])
+
+    def test_41_an_edited_skill_applies_to_the_next_run(self):
+        self.put(self.ready("DV-01"))
+        d = self.dispatcher()
+        d.tick()
+        first = self.spec("DV-01").prompt
+        write_skills(self.skills, ("coder",), mark="Edited")
+        self.put(*kanvas.load_board(self.board_path)["tasks"], self.ready("DV-02"))
+        d.tick()
+        self.assertIn("Edited coder skill.", self.spec("DV-02").prompt)
+        self.assertNotIn("Edited", first)
+        self.assertEqual((self.roles("DV-01"), self.spec("DV-01").prompt, self.runner.closed), (["coder"], first, []))
+
+
 @unittest.skipIf(os.name == "nt", "the stub orca program is a shell script")
 class EndToEndTests(FlowCase):
     def setUp(self):
@@ -1100,6 +1219,7 @@ class EndToEndTests(FlowCase):
         self.settings = os.path.join(self.dir, "config.json")
         with open(self.settings, "w", encoding="utf-8") as f:
             json.dump({"base_branch": "main", "orca_command": self.orca, "start_grace_seconds": 5,
+                       "skills_folder": self.skills,
                        "test_command": ["{python}", "-c", "pass"]}, f)
 
     def script(self, name, body):

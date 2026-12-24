@@ -18,13 +18,21 @@ import kanvas
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KANVAS_PY = os.path.join(HERE, "kanvas.py")
-PROMPT_DIR = os.path.join(HERE, "skills")
 NAME = "kanvas-flow"
 CONFIG_FILE = "kanvas-flow.json"
 BRANCH_PREFIX = "tarea/"
 SOURCE_FILE = "source.json"
 SCRATCH_PREFIX = f"{NAME}/planner/"
 NOT_CREATED, KEPT = "not created", "kept"
+FRONTMATTER = re.compile(r"\A---\n.*?^---[ \t]*$", re.S | re.M)
+ROLE_RULES = {
+    "planner": 'End the description with a list under "## Tests to implement" and one under "## Flows to test". '
+               "Change and commit nothing in your folder.",
+    "coder": "Read a file yourself before you edit it, whatever a summary says.",
+    "reviewer": "Read the actual diff of the branch against where it started yourself. Never judge it from a summary.",
+    "simplifier": "Your reading summary says what each changed file does and what needs refactoring. "
+                  "Read a file yourself before you edit it.",
+}
 SUMMARY_REQUIRED = ("planner", "simplifier")
 
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
@@ -48,6 +56,7 @@ DEFAULTS = {
     "run_timeout_seconds": 7200,
     "test_command": [],
     "share_summaries": False,
+    "skills_folder": "~/.agents/skills",
     "orca_command": "orca",
     "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
 }
@@ -85,6 +94,9 @@ def load_config(path=None):
             raise FlowError(f"'{key}' must be a whole number of 1 or more")
     if not isinstance(config["share_summaries"], bool):
         raise FlowError("'share_summaries' must be true or false")
+    folder = config["skills_folder"]
+    if not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)):
+        raise FlowError("'skills_folder' must be an absolute path, or one that starts with ~")
     for role, settings in config["roles"].items():
         if not all(isinstance(value, str) for value in settings.values()):
             raise FlowError(f"Role {role}: every setting must be text")
@@ -425,6 +437,25 @@ class Store:
         self.db.close()
 
 
+def skill_name(role):
+    return f"kanvas-{'reviewer' if role == 'retest' else role}"
+
+
+def skill_path(folder, role):
+    return os.path.join(os.path.expanduser(folder), skill_name(role), "SKILL.md")
+
+
+def skill_body(path):
+    try:
+        text = kanvas.read_text_file(path).lstrip("\ufeff").replace("\r\n", "\n")
+    except (OSError, ValueError, kanvas.KanvasError):
+        return ""
+    if text.startswith("---\n"):
+        header = FRONTMATTER.match(text)
+        text = text[header.end():] if header else ""
+    return text.strip()
+
+
 def retry_hint(role):
     return "Ask for changes on the proposal to try again." if role == "planner" else "Reply to try again."
 
@@ -459,6 +490,23 @@ class Dispatcher:
             if settings["runner"] not in self.runners:
                 raise FlowError(f"Role {role}: no runner called '{settings['runner']}'")
         return config
+
+    def skill(self, role):
+        return skill_body(skill_path(self.config["skills_folder"], role))
+
+    def require_skills(self):
+        missing = [f"{skill_name(role)} (looked for {skill_path(self.config['skills_folder'], role)})"
+                   for role in AGENT_ROLES if not self.skill(role)]
+        if missing:
+            raise FlowError("Missing or empty role skill, so nothing was started:\n  " + "\n  ".join(missing))
+
+    def has_skill(self, task_id, role):
+        if self.skill(role):
+            return True
+        name = skill_name(role)
+        where = f"{self.config['skills_folder'].rstrip('/')}/{name}/SKILL.md"
+        self.report(task_id, f"The skill {name} is missing or empty, so no {role} is started. Looked for {where}.")
+        return False
 
     def reload_config(self):
         stamp = self.stamp(self.config_path)
@@ -694,6 +742,9 @@ class Dispatcher:
         row = self.store.task(task_id)
         if not row or row["stage"] not in ACTIVE or self.store.active_run(task_id) or not self.board_task(task_id):
             return
+        upcoming = ROLE_OF.get(row["stage"], "coder")
+        if not (upcoming == "retest" and self.config["test_command"]) and not self.has_skill(task_id, upcoming):
+            return
         if row["stage"] == "worktree":
             self.make_worktree(row)
             row = self.store.task(task_id)
@@ -756,7 +807,7 @@ class Dispatcher:
         if not key or self.store.row("SELECT 1 FROM runs WHERE key = ?", key) or self.store.active_run(task["id"]):
             return
         scratch = self.scratch(key)
-        if (scratch and scratch["problem"]) or self.slots_left() < 1:
+        if (scratch and scratch["problem"]) or self.slots_left() < 1 or not self.has_skill(task["id"], "planner"):
             return
         folder = self.planner_folder(task["id"], key)
         if folder:
@@ -891,8 +942,9 @@ class Dispatcher:
 
     def prompt(self, task, role, settings, cwd, result, row):
         name = "reviewer" if role == "retest" else role
-        with open(os.path.join(PROMPT_DIR, f"{name}.md"), encoding="utf-8") as f:
-            text = f.read().rstrip()
+        text = self.skill(name)
+        if not text:
+            raise FlowError(f"The skill {skill_name(name)} is missing or empty")
         command = f'"{sys.executable}" "{KANVAS_PY}" --board "{self.board_path}" --as {settings["agent"]}-{name}'
         task_id = task["id"]
         lines = [text, "", "## Your assignment", "", f"- Task: {task_id}, {task['title']}", f"- Folder: {cwd}"]
@@ -911,6 +963,7 @@ class Dispatcher:
         if role == "coder" and row and row["feedback"]:
             lines += ["", "Fix this first:", "", row["feedback"][:4000]]
         lines += self.reading_lines(settings["reader"])
+        lines += ["", "## Rules that always apply", "", f"- {ROLE_RULES[name]}"]
         lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
                   f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
         if role == "planner":
@@ -1250,6 +1303,7 @@ def main(argv=None):
         flow = build(args)
         try:
             if args.command == "run":
+                flow.require_skills()
                 lock = try_lock(os.path.join(flow.state_dir, "dispatcher.lock"))
                 if not lock:
                     raise FlowError("Another dispatcher is already running for this board")

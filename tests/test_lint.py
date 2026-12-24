@@ -32,15 +32,18 @@ def comments(source):
             if not (token.start == (1, 0) and token.string.startswith("#!")) and not DIRECTIVE.match(token.string)]
 
 
-def code_files():
+def repository_files():
     command = ["git", "-C", ROOT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     try:
         listed = subprocess.run(command, capture_output=True, check=True).stdout.decode("utf-8")
     except (OSError, subprocess.CalledProcessError):
         raise unittest.SkipTest("not a git checkout")
-    return [name for name in listed.split("\0")
-            if name and not name.lower().endswith(DOCUMENTATION) and os.path.basename(name) != BOARD_FILE
-            and os.path.isfile(os.path.join(ROOT, name))]
+    return [name for name in listed.split("\0") if name and os.path.isfile(os.path.join(ROOT, name))]
+
+
+def code_files():
+    return [name for name in repository_files()
+            if not name.lower().endswith(DOCUMENTATION) and os.path.basename(name) != BOARD_FILE]
 
 
 def read(name):
@@ -78,6 +81,15 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertNotIn("README.md", names)
         found = [f"{name}:{number}: {flag}" for name in names for number, flag in banned_flags(read(name))]
         self.assertEqual(found, [], "never turn the browser's sandbox or web security off")
+
+    def test_no_role_prompt_is_copied_into_the_repository(self):
+        roles = ("planner", "coder", "reviewer", "simplifier")
+        headings = {f"# {role.title()}" for role in roles}
+        folders = {f"kanvas-{role}" for role in roles}
+        copies = [name for name in repository_files()
+                  if folders.intersection(name.split("/")) or name.startswith("skills/")
+                  or name.endswith(".md") and headings.intersection(read(name).splitlines())]
+        self.assertEqual(copies, [], "role prompts live in the global skills folder")
 
     def test_the_dispatcher_files_have_no_comments(self):
         found = [f"{name}:{number}: {comment}" for name in COMMENT_FREE for number, comment in comments(read(name))]
