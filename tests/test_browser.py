@@ -254,7 +254,7 @@ class BrowserSmokeTests(unittest.TestCase):
         log, profile = os.path.join(self.dir, "chrome.log"), os.path.join(self.dir, "chrome")
         with open(log, "w", encoding="utf-8") as out:
             chrome = subprocess.Popen([self.chrome, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
-                                       "--no-first-run", "--no-default-browser-check", "--no-sandbox",
+                                       "--no-first-run", "--no-default-browser-check",
                                        "--disable-background-networking", "--disable-component-update", "--disable-sync",
                                        "--password-store=basic", "--use-mock-keychain", "--window-size=1280,900", "about:blank"],
                                       stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
