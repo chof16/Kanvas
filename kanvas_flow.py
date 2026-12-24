@@ -23,6 +23,8 @@ NAME = "kanvas-flow"
 CONFIG_FILE = "kanvas-flow.json"
 BRANCH_PREFIX = "tarea/"
 SOURCE_FILE = "source.json"
+SCRATCH_PREFIX = f"{NAME}/planner/"
+NOT_CREATED, KEPT = "not created", "kept"
 SUMMARY_REQUIRED = ("planner", "simplifier")
 
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
@@ -163,15 +165,22 @@ class Workspaces:
     def __init__(self, repo, base_branch):
         self.repo, self.base = repo, base_branch
 
-    def find(self, task_id):
-        wanted = f"refs/heads/{BRANCH_PREFIX}{task_id}-"
+    def checkouts(self):
         path = None
         for line in git(self.repo, "worktree", "list", "--porcelain").splitlines():
             if line.startswith("worktree "):
                 path = line[len("worktree "):]
-            elif line.startswith("branch ") and line[len("branch "):].startswith(wanted):
-                return os.path.normpath(path), line[len("branch refs/heads/"):]
-        return None
+            elif line.startswith("branch refs/heads/"):
+                yield os.path.normpath(path), line[len("branch refs/heads/"):]
+
+    def find(self, task_id):
+        return next((c for c in self.checkouts() if c[1].startswith(f"{BRANCH_PREFIX}{task_id}-")), None)
+
+    def at(self, branch):
+        return next((path for path, name in self.checkouts() if name == branch), None)
+
+    def remove(self, path):
+        raise NotImplementedError
 
     def branches(self, task_id):
         out = git(self.repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{BRANCH_PREFIX}")
@@ -208,6 +217,9 @@ class OrcaWorkspaces(Workspaces):
     def create(self, branch):
         self.call(["worktree", "create", "--repo", f"path:{self.repo}", "--name", branch.replace("/", "-"),
                    "--branch", branch, "--base-branch", self.base, "--no-parent"])
+
+    def remove(self, path):
+        self.call(["worktree", "rm", "--worktree", f"path:{path}"])
 
 
 class Runner:
@@ -358,6 +370,10 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE UNIQUE INDEX IF NOT EXISTS one_run_per_task ON runs (task_id) WHERE state IN ('starting', 'running');
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, at REAL, task_id TEXT, run_key TEXT, kind TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, at REAL, run_key TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS waits (run_key TEXT PRIMARY KEY, task_id TEXT NOT NULL, since REAL NOT NULL,
+    notice TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scratch (run_key TEXT PRIMARY KEY, task_id TEXT NOT NULL, branch TEXT NOT NULL, path TEXT,
+    head TEXT, problem TEXT);
 """
 
 
@@ -407,6 +423,10 @@ class Store:
 
     def close(self):
         self.db.close()
+
+
+def retry_hint(role):
+    return "Ask for changes on the proposal to try again." if role == "planner" else "Reply to try again."
 
 
 class Dispatcher:
@@ -560,6 +580,10 @@ class Dispatcher:
             self.guard(task["id"], self.advance, task["id"])
         for task in list(self.board["tasks"]):
             self.guard(task["id"], self.plan, task["id"])
+        for wait in self.store.rows("SELECT * FROM waits"):
+            self.guard(wait["task_id"], self.close_stale_wait, wait["run_key"])
+        for row in self.store.rows("SELECT * FROM scratch"):
+            self.guard(row["task_id"], self.sweep_planner, row["run_key"])
 
     def guard(self, task_id, step, argument):
         try:
@@ -719,18 +743,115 @@ class Dispatcher:
                                       "\nCheck Orca, then reply to try again.")
         self.move(task_id, "code", worktree=found[0], branch=found[1], creating=0)
 
-    def plan(self, task_id):
-        task = self.board_task(task_id)
-        if not task or task["state"] != "proposed" or str(task.get("by") or "").endswith("-planner"):
-            return
-        born = str(task.get("at") or "")
+    def planner_key(self, task):
+        if task["state"] != "proposed" or str(task.get("by") or "").endswith("-planner"):
+            return None
         asked = sum(1 for n in task.get("notes") or []
                     if n.get("by") == "human" and str(n.get("text", "")).startswith(kanvas.CHANGES))
-        key = f"{task['id']}:planner:{born}:{asked}"
-        if self.store.row("SELECT 1 FROM runs WHERE key = ?", key) or self.store.active_run(task["id"]):
+        return f"{task['id']}:planner:{task.get('at') or ''}:{asked}"
+
+    def plan(self, task_id):
+        task = self.board_task(task_id)
+        key = task and self.planner_key(task)
+        if not key or self.store.row("SELECT 1 FROM runs WHERE key = ?", key) or self.store.active_run(task["id"]):
             return
-        if self.slots_left() >= 1:
-            self.launch(task, "planner", self.repo, None, key)
+        scratch = self.scratch(key)
+        if (scratch and scratch["problem"]) or self.slots_left() < 1:
+            return
+        folder = self.planner_folder(task["id"], key)
+        if folder:
+            self.launch(task, "planner", folder, None, key)
+
+    def scratch(self, key):
+        return self.store.row("SELECT * FROM scratch WHERE run_key = ?", key)
+
+    def planner_folder(self, task_id, key):
+        known = self.scratch(key)
+        if not known:
+            digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+            self.store.write("INSERT INTO scratch (run_key, task_id, branch) VALUES (?, ?, ?)",
+                             key, task_id, f"{SCRATCH_PREFIX}{task_id}-{digest}")
+        branch = self.scratch(key)["branch"]
+        path = (known and known["path"]) or self.workspaces.at(branch)
+        problem = "Creating it did not complete."
+        if not path and not known:
+            try:
+                self.workspaces.create(branch)
+            except FlowError as e:
+                problem = str(e)
+            path = self.workspaces.at(branch)
+        if not path or not os.path.isdir(path):
+            self.store.write("UPDATE scratch SET problem = ? WHERE run_key = ?", NOT_CREATED, key)
+            self.report(task_id, f"The Planner's worktree could not be created. {problem[:500]}\n"
+                                 "Check Orca, then ask for changes on the proposal to try again.")
+            return None
+        self.store.write("UPDATE scratch SET path = ?, head = COALESCE(head, ?) WHERE run_key = ?",
+                         path, git(path, "rev-parse", "HEAD"), key)
+        return path
+
+    def sweep_planner(self, key):
+        row = self.scratch(key)
+        run = self.store.row("SELECT * FROM runs WHERE key = ?", key)
+        if run:
+            if run["state"] in ("starting", "running"):
+                return
+            if run["state"] == "lost" and self.runners[run["runner"]].alive(self.spec_of(run)) is not False:
+                return
+        else:
+            task = self.board_task(row["task_id"])
+            if not row["problem"] and task and self.planner_key(task) == key:
+                return
+        path = row["path"] or self.workspaces.at(row["branch"])
+        if not path or not os.path.isdir(path):
+            if row["problem"] == KEPT:
+                self.store.write("DELETE FROM scratch WHERE run_key = ?", key)
+            elif row["problem"] != NOT_CREATED:
+                self.drop_scratch(row, row["head"])
+            return
+        if row["problem"] == KEPT:
+            return
+        head, changes = git(path, "rev-parse", "HEAD"), self.unexpected(row, path)
+        if not changes:
+            try:
+                self.workspaces.remove(path)
+            except FlowError as e:
+                changes = f"It could not be removed: {str(e)[:500]}"
+        if changes:
+            self.keep_scratch(row, changes)
+        else:
+            self.drop_scratch(row, head)
+
+    def unexpected(self, row, path):
+        found = []
+        if git(path, "status", "--porcelain", "--untracked-files=all"):
+            found.append("uncommitted or untracked files")
+        if git(path, "rev-parse", "--abbrev-ref", "HEAD") != row["branch"]:
+            found.append("another branch checked out")
+        start = row["head"] or git(path, "merge-base", "HEAD", self.config["base_branch"])
+        if git(path, "rev-parse", "HEAD") != start:
+            found.append("new commits")
+        return f"It has {', '.join(found)}." if found else ""
+
+    def drop_scratch(self, row, head):
+        ref = f"refs/heads/{row['branch']}"
+        tip = git(self.repo, "for-each-ref", "--format=%(objectname)", ref)
+        if tip and tip != head:
+            return self.keep_scratch(row, "Its branch has new commits.")
+        if tip:
+            git(self.repo, "update-ref", "-d", ref, tip)
+        if row["problem"] != NOT_CREATED:
+            self.store.write("DELETE FROM scratch WHERE run_key = ?", row["run_key"])
+
+    def keep_scratch(self, row, why):
+        self.report(row["task_id"], f"The Planner's worktree on the branch {row['branch']} was kept. {why} "
+                                    "Check it, then remove the worktree and the branch yourself.")
+        self.store.write("UPDATE scratch SET problem = ? WHERE run_key = ?", KEPT, row["run_key"])
+
+    def report(self, task_id, text):
+        task = self.board_task(task_id)
+        if task and task["state"] != "done":
+            self.note_once(task_id, text)
+        self.event(task_id, "needs the human", text, once=True)
 
     def launch(self, task, role, cwd, row, key=None):
         born = str(task.get("at") or "")
@@ -761,7 +882,7 @@ class Dispatcher:
         except Refused as e:
             with self.store.atomic():
                 self.end_run(self.store.active_run(task["id"]), "failed", str(e))
-                self.ask_human(task["id"], f"The {role} could not be started: {str(e)[:800]}\nReply to try again.")
+                self.ask_human(task["id"], f"The {role} could not be started: {str(e)[:800]}\n{retry_hint(role)}")
             return
         except (FlowError, OSError) as e:
             self.event(task["id"], "start unconfirmed", str(e), key)
@@ -866,10 +987,17 @@ class Dispatcher:
             if age > timeout or (age > grace and runner.alive(spec) is False):
                 with self.store.atomic():
                     self.end_run(run, "lost", "its start was never confirmed")
-                    self.ask_human(run["task_id"], f"The {run['role']} may not have started. "
-                                                   "Check that nothing runs for it, then reply.")
+                    self.ask_human(run["task_id"], f"The {run['role']} may not have started. Check that nothing "
+                                                   f"runs for it. {retry_hint(run['role'])}")
             return
         status = runner.poll(run["handle"], spec)
+        if status == "waiting":
+            self.store.update("runs", key, idle_since=None)
+            return self.start_wait(run)
+        if status in ("running", "idle"):
+            self.end_wait(key)
+            run = self.store.row("SELECT * FROM runs WHERE key = ?", key)
+            age = self.clock() - run["started"]
         if status == "exited" and age >= grace:
             result = self.read_result(run)
             if result:
@@ -882,10 +1010,37 @@ class Dispatcher:
                 return self.stop(run, runner, "It stopped without writing a result file.")
         elif status == "running" and run["idle_since"] is not None:
             self.store.update("runs", key, idle_since=None)
-        if status == "waiting":
-            self.event(run["task_id"], "waiting for a person", key, key, once=True)
-        if age > timeout:
+        if age > timeout and not self.store.row("SELECT 1 FROM waits WHERE run_key = ?", key):
             self.stop(run, runner, "It ran out of time.")
+
+    def start_wait(self, run):
+        if self.store.row("SELECT 1 FROM waits WHERE run_key = ?", run["key"]):
+            return
+        notice = (f"The {run['role']} is waiting for a person. Answer it in its terminal in the worktree "
+                  f"{os.path.basename(run['cwd'])} ({run['runner']} terminal {run['handle']}). "
+                  "A reply on this card does not reach it.")
+        task = self.board_task(run["task_id"])
+        if task and str(task.get("at") or "") == run["born"] and task["state"] != "done":
+            self.cli("ask" if task["state"] == "doing" else "note", run["task_id"], text=notice)
+        self.store.write("INSERT INTO waits (run_key, task_id, since, notice) VALUES (?, ?, ?, ?)",
+                         run["key"], run["task_id"], self.clock(), notice)
+        self.event(run["task_id"], "waiting for a person", notice, run["key"])
+
+    def end_wait(self, key):
+        wait = self.store.row("SELECT * FROM waits WHERE run_key = ?", key)
+        if not wait:
+            return
+        task = self.board_task(wait["task_id"])
+        question = task and kanvas.open_question(task)
+        if question and kanvas.question_text(question) == wait["notice"]:
+            self.cli("note", wait["task_id"], text="The agent no longer waits for a person.")
+        with self.store.atomic():
+            self.store.write("UPDATE runs SET started = started + ? WHERE key = ?", self.clock() - wait["since"], key)
+            self.store.write("DELETE FROM waits WHERE run_key = ?", key)
+
+    def close_stale_wait(self, key):
+        if not self.store.row("SELECT 1 FROM runs WHERE key = ? AND state IN ('starting', 'running')", key):
+            self.end_wait(key)
 
     def stop(self, run, runner, reason):
         if runner.close(run["handle"]):
@@ -991,7 +1146,8 @@ class Dispatcher:
             self.send_back(task_id, "The dispatcher needs you, see the question below.")
             task = self.board_task(task_id)
         if task and task["state"] == "doing":
-            if not kanvas.open_question(task):
+            asked = kanvas.open_question(task)
+            if not asked or self.store.row("SELECT 1 FROM waits WHERE notice = ?", kanvas.question_text(asked)):
                 self.cli("ask", task_id, text=question)
         elif task and task["state"] != "done":
             self.note_once(task_id, question)

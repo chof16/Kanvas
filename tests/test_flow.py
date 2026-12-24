@@ -55,7 +55,7 @@ def make_repo(folder):
 class FakeWorkspaces(flow.Workspaces):
     def __init__(self, repo, folder):
         super().__init__(repo, "main")
-        self.folder, self.created, self.broken = folder, [], False
+        self.folder, self.created, self.removed, self.broken = folder, [], [], False
 
     def create(self, branch):
         if self.broken:
@@ -63,6 +63,10 @@ class FakeWorkspaces(flow.Workspaces):
         self.created.append(branch)
         git(self.repo, "worktree", "add", "-q", "-b", branch, os.path.join(self.folder, branch.replace("/", "-")),
             self.base)
+
+    def remove(self, path):
+        git(self.repo, "worktree", "remove", path)
+        self.removed.append(path)
 
 
 class FakeRunner(flow.Runner):
@@ -253,6 +257,10 @@ class UnitTests(unittest.TestCase):
                                 ("done", "idle")):
             answers["agent list"] = {"agents": [{"paneKey": "t:l", "state": state}]}
             self.assertEqual(runner.poll("term_1", spec), expected)
+        workspaces = flow.OrcaWorkspaces("/repo", "main", call)
+        answers["worktree rm"] = {}
+        workspaces.remove("/w")
+        self.assertEqual(calls[-1], ["worktree", "rm", "--worktree", "path:/w"])
         answers["agent list"] = {"agents": []}
         self.assertEqual(runner.poll("term_1", spec), "running")
         self.assertEqual(runner.poll("gone", spec), "unknown")
@@ -643,7 +651,7 @@ class PipelineTests(FlowCase):
         d.tick()
         self.assertEqual((self.roles("DV-01"), self.roles("DV-02")), (["planner"], []))
         spec = self.spec("DV-01")
-        self.assertEqual(spec.cwd, self.repo)
+        self.assertNotEqual(spec.cwd, self.repo)
         for expected in ("## Tests to implement", "## Flows to test", " edit DV-01 ", " propose GROUP"):
             self.assertIn(expected, spec.prompt)
         self.human("DV-01", desc=DESC)
@@ -736,7 +744,11 @@ class PipelineTests(FlowCase):
         self.assertEqual((self.runner.closed[-1], len(self.runner.started)), ("fake-2", 3))
         self.runner.states["fake-3"] = "waiting"
         d.tick()
-        self.assertEqual(len(self.runner.started), 3)
+        self.now += 1000
+        d.tick()
+        self.assertEqual((len(self.runner.started), self.stage(d, "DV-01")), (3, "code"))
+        self.runner.states["fake-3"] = "running"
+        d.tick()
         self.runner.closes = False
         self.now += 101
         d.tick()
@@ -895,6 +907,185 @@ class ReaderTests(FlowCase):
         self.assertEqual(git(spec.cwd, "diff", "--name-only", before, "--", "work.txt").strip(), "work.txt")
         for expected in ("It is out of date for a file that changed since", "diff --name-only COMMIT -- FILE"):
             self.assertIn(expected, self.spec("DV-01").prompt)
+
+
+class StuckAndPlannerTests(FlowCase):
+    def announced(self, tid):
+        return [text for text in self.notes(tid) if "is waiting for a person" in text]
+
+    def asking(self, tid):
+        return bool(kanvas.open_question(self.get(tid)))
+
+    def proposals(self, *ids):
+        self.put(*[task(tid, "proposed", "DV", desc="An idea") for tid in ids])
+
+    def test_33_a_waiting_agent_is_announced_once(self):
+        self.put(self.ready("DV-01"))
+        d = self.dispatcher()
+        d.tick()
+        self.runner.states["fake-1"] = "waiting"
+        d.tick()
+        d.tick()
+        [notice] = self.announced("DV-01")
+        for expected in ("Question: The coder", "tarea-DV-01-task-dv-01", "fake terminal fake-1"):
+            self.assertIn(expected, notice)
+        self.assertTrue(self.asking("DV-01"))
+        d.close()
+        d = self.dispatcher()
+        self.now += 1000
+        d.tick()
+        self.assertEqual((len(self.announced("DV-01")), self.runner.closed, self.roles()), (1, [], ["coder"]))
+        self.runner.states["fake-1"] = "running"
+        d.tick()
+        self.assertFalse(self.asking("DV-01"))
+        self.now += 50
+        d.tick()
+        self.assertEqual(self.runner.closed, [])
+        self.runner.states["fake-1"] = "waiting"
+        d.tick()
+        self.assertEqual(len(self.announced("DV-01")), 2)
+
+    def test_33_every_card_state_gets_the_notice(self):
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
+        d = self.dispatcher()
+        d.tick()
+        self.play(d, "DV-01")
+        for handle in ("fake-2", "fake-3"):
+            self.runner.states[handle] = "waiting"
+        d.tick()
+        d.tick()
+        for tid, role in (("DV-01", "reviewer"), ("DV-02", "planner")):
+            [notice] = self.announced(tid)
+            self.assertTrue(notice.startswith(f"The {role} is waiting"), notice)
+
+    def test_33_a_run_that_ends_while_waiting_leaves_no_stale_question(self):
+        self.put(self.ready("DV-01"), self.ready("DV-02"))
+        self.config["max_loops"] = 2
+        d = self.dispatcher()
+        d.tick()
+        self.runner.states["fake-1"] = "waiting"
+        d.tick()
+        self.play(d, "DV-01", "fail", summary="No luck.")
+        d.tick()
+        self.assertEqual((self.roles("DV-01"), self.asking("DV-01")), (["coder", "coder"], False))
+        self.runner.states[f"fake-{len(self.runner.started)}"] = "waiting"
+        d.tick()
+        self.play(d, "DV-01", "fail", summary="Still no luck.")
+        d.tick()
+        self.assertIn("2 attempts failed", kanvas.open_question(self.get("DV-01"))["text"])
+
+    def test_34_the_planner_has_its_own_temporary_worktree(self):
+        self.proposals("DV-01")
+        d = self.dispatcher()
+        d.tick()
+        spec = self.spec("DV-01")
+        branch = git(spec.cwd, "rev-parse", "--abbrev-ref", "HEAD")
+        self.assertNotEqual(os.path.realpath(spec.cwd), self.repo)
+        self.assertTrue(branch.startswith("kanvas-flow/planner/DV-01-"), branch)
+        self.assertEqual((self.workspaces.find("DV-01"), self.workspaces.branches("DV-01")), (None, []))
+        d.close()
+        d = self.dispatcher()
+        d.tick()
+        self.assertEqual((self.workspaces.created, self.roles()), ([branch], ["planner"]))
+        self.human("DV-01", desc=DESC)
+        self.play(d, "DV-01")
+        self.assertFalse(os.path.exists(spec.cwd))
+        self.assertEqual(git(self.repo, "branch", "--list", branch), "")
+        self.assertEqual(d.store.rows("SELECT * FROM scratch"), [])
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=no"), "")
+
+    def test_34_a_restart_before_the_launch_reuses_or_removes_the_worktree(self):
+        self.proposals("DV-01", "DV-02")
+        d = self.dispatcher()
+        with mock.patch.object(flow.Dispatcher, "launch", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                d.tick()
+        d.close()
+        d = self.dispatcher()
+        d.tick()
+        self.assertEqual(len(self.workspaces.created), 2)
+        self.assertEqual(self.roles(), ["planner", "planner"])
+        self.proposals("DV-03")
+        with mock.patch.object(flow.Dispatcher, "launch", side_effect=KeyboardInterrupt):
+            for tid in ("DV-01", "DV-02"):
+                d.store.write("UPDATE runs SET state = 'failed' WHERE task_id = ?", tid)
+            with self.assertRaises(KeyboardInterrupt):
+                d.tick()
+        folder = self.workspaces.at(d.store.rows("SELECT branch FROM scratch WHERE task_id = 'DV-03'")[0]["branch"])
+        self.human("DV-03", "todo", desc=DESC)
+        d.close()
+        d = self.dispatcher()
+        d.tick()
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(d.store.rows("SELECT * FROM scratch"), [])
+
+    def test_34_a_worktree_that_was_not_created_is_reported_once(self):
+        self.proposals("DV-01")
+        self.workspaces.broken = True
+        d = self.dispatcher()
+        d.tick()
+        d.tick()
+        self.assertEqual((self.roles(), len(self.notes("DV-01"))), ([], 1))
+        self.assertIn("worktree could not be created", self.notes("DV-01")[0])
+        self.workspaces.broken = False
+        d.tick()
+        self.assertEqual(self.roles(), [])
+        self.human("DV-01", note="Changes requested: try again")
+        d.tick()
+        self.assertEqual(self.roles(), ["planner"])
+
+    def test_34_a_planner_that_may_still_run_keeps_its_worktree(self):
+        self.proposals("DV-01")
+        d = self.dispatcher()
+        d.tick()
+        folder = self.spec("DV-01").cwd
+        self.runner.closes = False
+        self.now += 101
+        d.tick()
+        d.tick()
+        self.assertTrue(os.path.isdir(folder))
+        self.runner.may_be_alive = False
+        d.tick()
+        self.assertFalse(os.path.exists(folder))
+
+    def test_35_unexpected_changes_are_kept_and_reported(self):
+        ids = ("DV-01", "DV-02", "DV-03", "DV-04")
+        self.proposals(*ids)
+        self.config["parallel"] = 4
+        d = self.dispatcher()
+        d.tick()
+        folders = {tid: self.spec(tid).cwd for tid in ids}
+        with open(os.path.join(folders["DV-01"], "left.txt"), "w", encoding="utf-8") as f:
+            f.write("left over")
+        self.commit(folders["DV-02"])
+        git(folders["DV-03"], "checkout", "-q", "-b", "elsewhere")
+        real = self.workspaces.remove
+
+        def refusing(path):
+            if path == folders["DV-04"]:
+                raise flow.Refused("still in use")
+            real(path)
+
+        with mock.patch.object(self.workspaces, "remove", refusing):
+            for tid in ids:
+                self.human(tid, desc=DESC)
+                self.play(d, tid)
+        d.close()
+        d = self.dispatcher()
+        d.tick()
+        reasons = ("uncommitted or untracked files", "new commits", "another branch checked out", "still in use")
+        for tid, reason in zip(ids, reasons):
+            self.assertTrue(os.path.isdir(folders[tid]), tid)
+            kept = [text for text in self.notes(tid) if "was kept" in text]
+            self.assertEqual(len(kept), 1, self.notes(tid))
+            self.assertIn(reason, kept[0])
+        with open(os.path.join(folders["DV-01"], "left.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "left over")
+        notes = self.notes("DV-01")
+        git(self.repo, "worktree", "remove", "--force", folders["DV-01"])
+        d.tick()
+        self.assertEqual(self.notes("DV-01"), notes)
+        self.assertEqual(len(d.store.rows("SELECT * FROM scratch")), 3)
 
 
 @unittest.skipIf(os.name == "nt", "the stub orca program is a shell script")

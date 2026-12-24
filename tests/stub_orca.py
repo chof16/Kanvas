@@ -80,6 +80,10 @@ def answer(args):
                        check=True, capture_output=True)
         record(f"worktree {branch}")
         return {"worktree": {"path": path, "branch": branch}}, None
+    if command == "worktree rm":
+        subprocess.run(["git", "-C", cwd, "worktree", "remove", cwd], check=True, capture_output=True)
+        record(f"removed {os.path.basename(cwd)}")
+        return {}, None
     if command == "agent launch":
         with state() as data:
             data["count"] += 1
@@ -92,7 +96,8 @@ def answer(args):
                 proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "_agent", prompt, log,
                                          option(args, "--agent")], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL, start_new_session=True)
-            data["terminals"][handle] = {"cwd": cwd, "pid": proc.pid, "log": log}
+            data["terminals"][handle] = {"cwd": cwd, "pid": proc.pid, "log": log,
+                                         "role": option(args, "--prompt").splitlines()[0].lstrip("# ").lower()}
         return {"launch": {"outcome": {"kind": "terminal", "handle": handle}}}, None
     if command == "terminal list":
         with state() as data:
@@ -101,7 +106,9 @@ def answer(args):
                                   for handle, t in data["terminals"].items() if t["cwd"] == cwd]}, None
     if command == "agent list":
         with state() as data:
-            return {"agents": [{"paneKey": f"{handle}:leaf", "state": "working" if alive(t) else "done"}
+            waiting = scenario().get("waiting", [])
+            return {"agents": [{"paneKey": f"{handle}:leaf",
+                                "state": "waiting" if t["role"] in waiting else "working" if alive(t) else "done"}
                                for handle, t in data["terminals"].items() if t["cwd"] == cwd]}, None
     if command == "terminal close":
         with state() as data:
@@ -129,6 +136,8 @@ def agent(prompt_path, log, name):
     model = re.search(r"--as (\S+)", " ".join(kanvas)).group(1)
     record(f"start {task} {role} {name} {model} {os.getpid()}")
     time.sleep(scenario().get("seconds", {}).get(role, 0))
+    while role in scenario().get("waiting", []):
+        time.sleep(0.1)
     status, summary, checks = "ok", f"The stub {role} is done.", {}
     if role == "planner":
         path = os.path.join(folder(), f"{task}.md")

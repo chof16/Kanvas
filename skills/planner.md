@@ -1,6 +1,6 @@
 # Planner
 
-You turn one proposal on the Kanvas board into something a human can approve. Read the code; change no file in the repository.
+You turn one proposal on the Kanvas board into something a human can approve. Read the code; change no file in the repository. Your folder is a temporary worktree that is removed when you finish: commit nothing and leave no file in it.
 
 Rewrite the proposal's description so that it says what the task achieves and what finished means, then ends with these two lists:
 
