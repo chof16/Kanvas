@@ -11,7 +11,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
-| `tests/test_flow.py`, `tests/stub_orca.py` | Dispatcher tests, with a fake runner and a stand-in `orca` program; they start no real agent |
+| `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
 | `tests/test_lint.py` | The lint step: no flag that weakens the browser, and no comments in the dispatcher's files |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
@@ -26,10 +26,11 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 - **One format, two writers.** `kanvas.py` (`canonical`, `dumps`) and `kanvas.html` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
 - **The CLI enforces the agent workflow.** Agents can propose, start, finish (with a summary), pause, note and add dependencies, and they can edit, withdraw and rewire proposals until a human approves them. Approving, changing approved tasks and marking done stay human-only, in the browser. Turning YOLO on approves the chain's proposals; a proposal an agent links into the chain later stays a proposal.
 - **Only the dispatcher sends work back** from review to in progress. `send_back` lives in `kanvas_flow.py` and has no CLI command. The dispatcher starts and finishes its tasks through the CLI, under the same rules as agents, so dispatched agents only add notes and write their result file.
+- **Only the dispatcher publishes, and only accepted work.** With `pull_requests` on, it pushes a task's branch and opens its pull request after the human marks it done. It never merges, never force-pushes and never pushes the base branch. It notes the result on the done task with its own function, because `note` refuses done tasks.
 - **Done is not merged.** YOLO marks tasks done without review, so the dispatcher never starts a dependent task because its dependency is done.
 - **The dispatcher stays harness-neutral.** Agents report only through the Kanvas CLI, git and a result file, and are started through the `Runner` interface. No step may need a memory or cloud service.
 - **Never turn the browser's sandbox or web security off**, in code, tests or workflows.
-- **No comments** in `kanvas_flow.py` or in `test_flow.py`, `stub_orca.py` and `test_lint.py` under `tests/`; only shebangs, license headers and lint directives.
+- **No comments** in `kanvas_flow.py` or in `test_flow.py`, `stub_orca.py`, `stub_gh.py` and `test_lint.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
 - **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
 - **Writes are safe.** Every CLI write goes through `mutate()`: lock, load, change, atomic replace. Failed commands leave the file untouched. Browser saves are compare-and-swap through the server (`If-Match`, 409 with the current board, the change is replayed).

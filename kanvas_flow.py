@@ -35,6 +35,21 @@ ROLE_RULES = {
 }
 SUMMARY_REQUIRED = ("planner", "simplifier")
 
+ACCEPTANCE_STEPS = (("coder", "the Coder"), ("reviewer", "the review"), ("simplifier", "the Simplifier"),
+                    ("retest", "the retest"))
+NETWORK_TIMEOUT = 120
+CREDENTIALS = re.compile(r"(?<=://)[^/\s]+@")
+MISSING_PERMISSION = re.compile(r"not accessible by|required scopes|must be a collaborator|"
+                                r"does not have the correct permissions|HTTP 403", re.I)
+PERMISSION_HINT = ('The token that gh uses cannot open pull requests. It needs the permission '
+                   '"Pull requests: Read and write" (a classic token needs the "repo" scope).')
+TEMPLATE_PATHS = (".github/pull_request_template.md", "pull_request_template.md", "docs/pull_request_template.md")
+TEMPLATE_HEADINGS = (("Not tested", re.compile(r"not tested|untested", re.I)),
+                     ("Tests and flows", re.compile(r"test|verif", re.I)),
+                     ("Summary", re.compile(r"summary|description|^what\b|^changes\b", re.I)))
+HEADING_RE = re.compile(r"^#{1,6}\s+(.+)")
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
 ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
 AGENT_ROLES = ("planner", "coder", "reviewer", "simplifier")
@@ -56,6 +71,7 @@ DEFAULTS = {
     "run_timeout_seconds": 7200,
     "test_command": [],
     "share_summaries": False,
+    "pull_requests": False,
     "skills_folder": "~/.agents/skills",
     "orca_command": "orca",
     "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
@@ -92,8 +108,9 @@ def load_config(path=None):
     for key in ("parallel", "max_loops"):
         if not isinstance(config[key], int) or config[key] < 1:
             raise FlowError(f"'{key}' must be a whole number of 1 or more")
-    if not isinstance(config["share_summaries"], bool):
-        raise FlowError("'share_summaries' must be true or false")
+    for key in ("share_summaries", "pull_requests"):
+        if not isinstance(config[key], bool):
+            raise FlowError(f"'{key}' must be true or false")
     folder = config["skills_folder"]
     if not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)):
         raise FlowError("'skills_folder' must be an absolute path, or one that starts with ~")
@@ -148,9 +165,28 @@ def state_root():
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME)
 
 
-def default_state_dir(board, repo):
+def board_key(board, repo):
     digest = hashlib.sha1(os.path.realpath(board).encode("utf-8")).hexdigest()[:10]
-    return os.path.join(state_root(), f"{os.path.basename(repo)}-{digest}")
+    return f"{os.path.basename(repo)}-{digest}"
+
+
+def default_state_dir(board, repo):
+    return os.path.join(state_root(), board_key(board, repo))
+
+
+def user_config_path(board, repo):
+    if os.name == "nt":
+        root = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(root, NAME, f"{board_key(board, repo)}.json")
+
+
+def settings_path(explicit, board, repo):
+    if explicit:
+        return os.path.abspath(explicit)
+    found = (os.path.join(repo, CONFIG_FILE), user_config_path(board, repo))
+    return next((path for path in found if os.path.isfile(path)), None)
 
 
 def try_lock(path):
@@ -171,6 +207,79 @@ def send_back(board, ref, reason, by=NAME):
     task["state"] = "doing"
     task["started"] = {"at": kanvas.now_iso(), "by": by}
     return task
+
+
+def external(cwd, args, text=""):
+    program = shutil.which(args[0])
+    if not program:
+        raise FlowError(f"'{args[0]}' is not on PATH")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    try:
+        proc = subprocess.run([program, *args[1:]], cwd=cwd, input=text, capture_output=True, encoding="utf-8",
+                              errors="replace", env=env, timeout=NETWORK_TIMEOUT, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise FlowError(f"{args[0]} gave no answer: {type(e).__name__}")
+    if proc.returncode:
+        raise Refused(CREDENTIALS.sub("", (proc.stderr.strip() or proc.stdout.strip())[-1500:]))
+    return proc.stdout.strip()
+
+
+def remote_and_branch(repo, base_branch):
+    remotes = git(repo, "remote").split()
+    for remote in remotes:
+        if base_branch.startswith(f"{remote}/"):
+            return remote, base_branch[len(remote) + 1:]
+    if not remotes:
+        raise FlowError("The repository has no git remote to push to")
+    tracked = git(repo, "config", "--default", "", "--get", f"branch.{base_branch}.remote")
+    preferred = next((remote for remote in (tracked, "origin") if remote in remotes), remotes[0])
+    return preferred, base_branch
+
+
+def push_branch(repo, remote, branch):
+    try:
+        external(repo, ["git", "push", "--no-follow-tags", "--recurse-submodules=no", remote,
+                        f"refs/heads/{branch}:refs/heads/{branch}"])
+    except FlowError as e:
+        raise FlowError(f"The push of {branch} to {remote} failed:\n{e}")
+
+
+def pull_request(repo, remote, base, branch, title, body):
+    url = CREDENTIALS.sub("", git(repo, "remote", "get-url", "--push", remote))
+    tip = git(repo, "rev-parse", f"refs/heads/{branch}")
+    where = ["--repo", url, "--head", branch, "--base", base]
+    try:
+        listed = external(repo, ["gh", "pr", "list", *where, "--state", "all", "--json",
+                                 "url,state,headRefOid,isCrossRepository"])
+        for found in json.loads(listed):
+            if not found["isCrossRepository"] and (found["state"] == "OPEN" or found["headRefOid"] == tip):
+                return found["url"]
+        return external(repo, ["gh", "pr", "create", *where, "--title", title, "--body-file", "-"], body).split()[-1]
+    except (FlowError, ValueError, KeyError, TypeError, IndexError) as e:
+        hint = f"\n{PERMISSION_HINT}" if MISSING_PERMISSION.search(str(e)) else ""
+        raise FlowError(f"The pull request against {base} could not be opened:\n{e}{hint}")
+
+
+def pull_request_template(repo, branch):
+    files = {name.lower(): name for name in git(repo, "ls-tree", "-r", "--name-only", branch).splitlines()}
+    name = next((files[path] for path in TEMPLATE_PATHS if path in files), None)
+    return git(repo, "show", f"{branch}:{name}") if name else ""
+
+
+def fill_template(template, contents):
+    lines, pending = [], dict(contents)
+    for line in HTML_COMMENT.sub("", template).splitlines():
+        lines.append(line)
+        heading = HEADING_RE.match(line)
+        if heading:
+            title = next((title for title, words in TEMPLATE_HEADINGS
+                          if title in pending and words.search(heading.group(1))), None)
+            if title:
+                lines += ["", pending.pop(title), ""]
+    for title, text in contents:
+        if title in pending:
+            lines += ["", f"## {title}", "", text]
+    return "\n".join(lines).strip() + "\n"
 
 
 class Workspaces:
@@ -372,7 +481,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY, born TEXT NOT NULL, stage TEXT NOT NULL, branch TEXT, worktree TEXT,
     loops INTEGER NOT NULL DEFAULT 0, feedback TEXT NOT NULL DEFAULT '', mark INTEGER NOT NULL DEFAULT 0,
     started INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, yolo_done INTEGER NOT NULL DEFAULT 0,
-    reviewed INTEGER NOT NULL DEFAULT 0, merged_at REAL
+    reviewed INTEGER NOT NULL DEFAULT 0, merged_at REAL, pr TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     key TEXT PRIMARY KEY, task_id TEXT NOT NULL, born TEXT NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL,
@@ -396,6 +505,9 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self.depth = 0
+        if "pr" not in [column["name"] for column in self.rows("PRAGMA table_info(tasks)")]:
+            self.write("ALTER TABLE tasks ADD COLUMN pr TEXT")
+            self.write("UPDATE tasks SET pr = 'before'")
 
     @contextmanager
     def atomic(self):
@@ -475,6 +587,7 @@ class Dispatcher:
         self.board = None
         os.makedirs(self.summaries, exist_ok=True)
         self.published = False
+        self.retried = False
 
     def close(self):
         self.store.close()
@@ -589,6 +702,13 @@ class Dispatcher:
                 return str(note["text"])
         return None
 
+    def note_accepted(self, task_id, text):
+        ours = [n.get("text") for n in self.notes(task_id) if n.get("by") == NAME]
+        if ours[-1:] != [text]:
+            kanvas.mutate(self.board_path,
+                          lambda board: kanvas.add_note(kanvas.find_task(board, task_id), text, NAME))
+            self.reload()
+
     def event(self, task_id, kind, detail="", run=None, once=False):
         if once and self.store.row("SELECT 1 FROM events WHERE task_id = ? AND kind = ? AND detail = ?",
                                    task_id, kind, detail):
@@ -599,6 +719,8 @@ class Dispatcher:
         self.out(f"{task_id}: {kind}" + (f" - {first}" if first else ""))
 
     def move(self, task_id, stage, **values):
+        if stage == "code":
+            values["reviewed"] = 0
         self.store.update("tasks", task_id, stage=stage, mark=len(self.notes(task_id)), **values)
         self.event(task_id, f"stage {stage}")
 
@@ -618,8 +740,12 @@ class Dispatcher:
         self.reload()
         if not self.published:
             self.publish()
+        if not self.retried:
+            self.store.write("UPDATE tasks SET pr = 'pending' WHERE pr = 'failed'")
+            self.retried = True
         for row in self.store.rows("SELECT * FROM tasks"):
             self.guard(row["task_id"], self.follow_board, row["task_id"])
+            self.guard(row["task_id"], self.follow_acceptance, row["task_id"])
         for run in self.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
             self.guard(run["task_id"], self.check_run, run["key"])
         for task in list(self.board["tasks"]):
@@ -632,6 +758,8 @@ class Dispatcher:
             self.guard(wait["task_id"], self.close_stale_wait, wait["run_key"])
         for row in self.store.rows("SELECT * FROM scratch"):
             self.guard(row["task_id"], self.sweep_planner, row["run_key"])
+        for row in self.store.rows("SELECT * FROM tasks WHERE pr = 'pending'"):
+            self.guard(row["task_id"], self.open_pull_request, row["task_id"])
 
     def guard(self, task_id, step, argument):
         try:
@@ -723,6 +851,80 @@ class Dispatcher:
                     self.move(task_id, "ready")
                 else:
                     self.hold(task_id, "it was done without the dispatcher")
+
+    def follow_acceptance(self, task_id):
+        row, task = self.store.task(task_id), self.board_task(task_id)
+        if not task or str(task.get("at") or "") != row["born"]:
+            return
+        if task["state"] != "done":
+            if row["pr"] or row["yolo_done"]:
+                self.store.update("tasks", task_id, pr=None, yolo_done=0)
+            return
+        if row["pr"] or row["yolo_done"] or not row["branch"] or self.store.active_run(task_id):
+            return
+        if not self.config["pull_requests"]:
+            decision = "off"
+        elif row["reviewed"]:
+            decision = "pending"
+        else:
+            self.note_accepted(task_id, f"No pull request: the task was marked done before "
+                                        f"{self.missing_step(row)} had finished. The branch {row['branch']} "
+                                        "was not pushed.")
+            decision = "skipped"
+        self.store.update("tasks", task_id, pr=decision)
+
+    def last_success(self, row, role):
+        return self.store.row("SELECT rowid, * FROM runs WHERE task_id = ? AND born = ? AND role = ? "
+                              "AND state = 'succeeded' ORDER BY rowid DESC LIMIT 1", row["task_id"], row["born"], role)
+
+    def missing_step(self, row):
+        coder = self.last_success(row, "coder")
+        for role, step in ACCEPTANCE_STEPS:
+            run = self.last_success(row, role)
+            if not coder or not run or run["rowid"] < coder["rowid"]:
+                return step
+        return ACCEPTANCE_STEPS[0][1]
+
+    def open_pull_request(self, task_id):
+        row, task = self.store.task(task_id), self.board_task(task_id)
+        if not self.config["pull_requests"] or not task or str(task.get("at") or "") != row["born"]:
+            return
+        branch = row["branch"]
+        try:
+            remote, base = remote_and_branch(self.repo, self.config["base_branch"])
+            push_branch(self.repo, remote, branch)
+            url = pull_request(self.repo, remote, base, branch, f"{task['title']} ({task['id']})",
+                               self.pull_request_body(task, row))
+        except (FlowError, OSError) as e:
+            self.note_accepted(task_id, f"No pull request yet. {e}\nThe branch {branch} stays as it is. To try "
+                                        f"again, restart the dispatcher or run `kanvas_flow.py resume {task['id']}`.")
+            self.store.update("tasks", task_id, pr="failed")
+            self.event(task_id, "pull request failed", str(e))
+            return
+        self.note_accepted(task_id, f"Pull request: {url}")
+        self.store.update("tasks", task_id, pr="opened")
+        self.event(task_id, "pull request", url)
+
+    def pull_request_body(self, task, row):
+        coder, reviewer, retest = (self.last_success(row, role) for role in ("coder", "reviewer", "retest"))
+        summary = f"{task['title']} ({task['id']})\n\n{coder['summary'] if coder else ''}".strip()
+        checked = "\n".join(f"- {key}: {item}" for key, item in checklist(task.get("desc", "")))
+        command = " ".join("python" if part == "{python}" else part for part in self.config["test_command"])
+        rerun = f"`{command}`" if command else "the Reviewer's retest"
+        untested = []
+        if reviewer and retest:
+            for since, until, what in (
+                    (reviewer["head"], retest["head"],
+                     f"The review did not see these commits, and only {rerun} ran after them"),
+                    (retest["head"], row["branch"], "Nothing tested these commits, made after the retest")):
+                subjects = git(self.repo, "log", "--reverse", "--format=%s", f"{since}..{until}").splitlines()
+                if subjects:
+                    untested.append(f"{what}: {'; '.join(subjects)}")
+        untested.append("Kanvas Flow does not wait for or read CI.")
+        return fill_template(pull_request_template(self.repo, row["branch"]), (
+            ("Summary", summary),
+            ("Tests and flows", f"Passed in review:\n{checked}"),
+            ("Not tested", "\n".join(f"- {line}" for line in untested))))
 
     def finished_by_us(self, task, run):
         result = self.read_result(run)
@@ -920,7 +1122,7 @@ class Dispatcher:
             runner = settings["runner"]
         spec = RunSpec(key, task["id"], role, settings["agent"], settings["model"], settings["effort"], cwd,
                        "" if command else self.prompt(task, role, settings, cwd, result, row), result, command)
-        head = "" if command else git(cwd, "rev-parse", "HEAD")
+        head = git(cwd, "rev-parse", "HEAD")
         if os.path.exists(result):
             os.remove(result)
         self.store.write("INSERT INTO runs (key, task_id, born, role, state, runner, agent, model, effort, cwd, "
@@ -1163,8 +1365,10 @@ class Dispatcher:
             self.move(task_id, "retest")
         else:
             if task["state"] == "review":
-                self.cli("note", task_id, text="Reviewed, simplified and retested. Mark it done to accept it; "
-                                               "its branch is not pushed or merged yet.")
+                after = ("Mark it done to accept it: its branch is then pushed and a pull request is opened. "
+                         "Nothing is merged." if self.config["pull_requests"] else
+                         "Mark it done to accept it; its branch is not pushed or merged yet.")
+                self.cli("note", task_id, text=f"Reviewed, simplified and retested. {after}")
             self.move(task_id, "ready", reviewed=1)
         return status, summary
 
@@ -1213,6 +1417,9 @@ class Dispatcher:
         row = self.store.task(task_id)
         if not row:
             raise FlowError(f"{task_id} is not tracked")
+        if row["pr"] == "failed":
+            self.store.update("tasks", row["task_id"], pr="pending")
+            return
         if row["stage"] not in ("needs_human", "held"):
             raise FlowError(f"{task_id} is at stage '{row['stage']}'; only a stopped task can be resumed")
         self.move(row["task_id"], "queued", loops=0, started=0, creating=0)
@@ -1243,9 +1450,7 @@ def main_worktree(folder):
 def build(args):
     board = resolve_board(args.board)
     repo = main_worktree(args.repo or os.path.dirname(board))
-    path = os.path.abspath(args.config) if args.config else os.path.join(repo, CONFIG_FILE)
-    if not args.config and not os.path.isfile(path):
-        path = None
+    path = settings_path(args.config, board, repo)
     config = load_config(path)
     state = os.path.abspath(args.state or default_state_dir(board, repo))
     if (os.path.realpath(state) + os.sep).startswith(os.path.realpath(repo) + os.sep):
@@ -1277,10 +1482,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="kanvas_flow.py",
         description="Run agents on approved Kanvas tasks, each in its own worktree and branch. "
-                    "Pull requests, CI and merging are not automated, so a task with dependencies is not started.")
+                    "CI and merging are not automated, so a task with dependencies is not started.")
     parser.add_argument("--board", help="absolute path of the shared kanvas.json (default: $KANVAS_BOARD)")
     parser.add_argument("--repo", help="repository the worktrees belong to (default: the board's)")
-    parser.add_argument("--config", help=f"settings (default: {CONFIG_FILE} in the repository)")
+    parser.add_argument("--config", help=f"settings (default: {CONFIG_FILE} in the repository, "
+                                         "else your own file for this board)")
     parser.add_argument("--state", help="folder for the database and results (default: in your user state folder)")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
     run = sub.add_parser("run", help="watch the board and dispatch")
@@ -1307,8 +1513,9 @@ def main(argv=None):
                 lock = try_lock(os.path.join(flow.state_dir, "dispatcher.lock"))
                 if not lock:
                     raise FlowError("Another dispatcher is already running for this board")
+                defaults = f"built-in defaults (yours would be {user_config_path(flow.board_path, flow.repo)})"
                 print(f"Board: {flow.board_path}\nState: {flow.state_dir}\n"
-                      f"Config: {flow.config_path or 'built-in defaults'}", flush=True)
+                      f"Config: {flow.config_path or defaults}", flush=True)
                 try:
                     flow.tick() if args.once else flow.run_forever()
                 except KeyboardInterrupt:
