@@ -63,6 +63,20 @@ def make_repo(folder):
     return repo
 
 
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return path
+
+
+def write_script(path, body):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\n{body}\n")
+    os.chmod(path, 0o755)
+    return path
+
+
 class FakeWorkspaces(flow.Workspaces):
     def __init__(self, repo, folder):
         super().__init__(repo, "main")
@@ -124,6 +138,14 @@ class FlowCase(unittest.TestCase):
             settings["runner"] = "fake"
         self.dispatchers = []
         self.addCleanup(lambda: [d.close() for d in self.dispatchers])
+
+    def add_origin(self):
+        remote = os.path.join(self.dir, "remote.git")
+        os.makedirs(remote)
+        git(remote, "init", "-q", "--bare")
+        git(self.repo, "remote", "add", "origin", remote)
+        git(self.repo, "push", "-q", "origin", "main")
+        return remote
 
     def put(self, *tasks):
         groups = [{"id": "DV", "name": "Development"}]
@@ -1212,12 +1234,6 @@ class RoleSkillTests(FlowCase):
 
 
 class SettingsTests(FlowCase):
-    def settings(self, path, data):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        return path
-
     def built(self, config=None):
         made = flow.build(argparse.Namespace(board=self.board_path, repo=None, config=config, state=self.state))
         self.dispatchers.append(made)
@@ -1227,10 +1243,10 @@ class SettingsTests(FlowCase):
         self.assertIs(flow.load_config()["pull_requests"], False)
         path = os.path.join(self.dir, "config.json")
         for value in (True, False):
-            self.assertIs(flow.load_config(self.settings(path, {"pull_requests": value}))["pull_requests"], value)
+            self.assertIs(flow.load_config(write_json(path, {"pull_requests": value}))["pull_requests"], value)
         for wrong in ("true", 1, 0, None, []):
             with self.subTest(value=wrong), self.assertRaisesRegex(flow.FlowError, "pull_requests"):
-                flow.load_config(self.settings(path, {"pull_requests": wrong}))
+                flow.load_config(write_json(path, {"pull_requests": wrong}))
 
     def test_43_the_settings_file_is_chosen_in_order(self):
         self.put()
@@ -1239,18 +1255,18 @@ class SettingsTests(FlowCase):
         self.assertEqual(os.path.basename(user), os.path.basename(flow.default_state_dir(self.board_path, self.repo))
                          + ".json")
         self.assertEqual((self.built().config_path, self.built().config["parallel"]), (None, 2))
-        self.settings(user, {"parallel": 3})
+        write_json(user, {"parallel": 3})
         self.assertEqual((self.built().config_path, self.built().config["parallel"]), (user, 3))
-        in_repo = self.settings(os.path.join(self.repo, "kanvas-flow.json"), {"max_loops": 4})
+        in_repo = write_json(os.path.join(self.repo, "kanvas-flow.json"), {"max_loops": 4})
         chosen = self.built()
         self.assertEqual((chosen.config_path, chosen.config["parallel"], chosen.config["max_loops"]), (in_repo, 2, 4))
-        given = self.settings(os.path.join(self.dir, "given.json"), {"parallel": 5})
+        given = write_json(os.path.join(self.dir, "given.json"), {"parallel": 5})
         self.assertEqual((self.built(given).config_path, self.built(given).config["parallel"]), (given, 5))
         for path, argument in ((given, given), (in_repo, None), (user, None)):
             with self.subTest(file=path):
                 if path == user:
                     os.remove(in_repo)
-                self.settings(path, {"pull_request": True})
+                write_json(path, {"pull_request": True})
                 with self.assertRaises(flow.FlowError) as caught:
                     self.built(argument)
                 self.assertIn(f"Unknown setting in {path}: pull_request", str(caught.exception))
@@ -1284,16 +1300,12 @@ class PullRequestTests(FlowCase):
 
     def setUp(self):
         super().setUp()
-        self.remote = os.path.join(self.dir, "remote.git")
-        os.makedirs(self.remote)
-        git(self.remote, "init", "-q", "--bare")
-        git(self.repo, "remote", "add", "origin", self.remote)
-        git(self.repo, "push", "-q", "origin", "main")
+        self.remote = self.add_origin()
         self.hub = os.path.join(self.dir, "hub")
         bin_folder = os.path.join(self.dir, "bin")
         os.makedirs(self.hub)
         os.makedirs(bin_folder)
-        self.script(os.path.join(bin_folder, "gh"), f'exec "{sys.executable}" "{STUB_GH}" "$@"')
+        write_script(os.path.join(bin_folder, "gh"), f'exec "{sys.executable}" "{STUB_GH}" "$@"')
         patcher = mock.patch.dict(os.environ, {"STUB_GH_DIR": self.hub,
                                                "PATH": os.pathsep.join([bin_folder, os.environ["PATH"]])})
         patcher.start()
@@ -1301,21 +1313,15 @@ class PullRequestTests(FlowCase):
         self.config["pull_requests"] = True
         self.put(self.ready("DV-01", title="Sum two numbers"))
 
-    def script(self, path, body):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\n{body}\n")
-        os.chmod(path, 0o755)
-
     def hook(self):
         path = os.path.join(self.remote, "hooks", "pre-receive")
-        self.script(path, 'echo "this branch is protected, see https://someone:s3cret@example.test/x" >&2\nexit 1')
+        write_script(path, 'echo "this branch is protected, see https://someone:s3cret@example.test/x" >&2\nexit 1')
         return path
 
     def stored(self, name, data=None):
         path = os.path.join(self.hub, name)
         if data is not None:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f)
+            write_json(path, data)
         if not os.path.isfile(path):
             return []
         with open(path, encoding="utf-8") as f:
@@ -1557,11 +1563,7 @@ class EndToEndTests(FlowCase):
                        "test_command": ["{python}", "-c", "pass"]}, f)
 
     def script(self, name, body):
-        path = os.path.join(self.bin, name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\n{body}\n")
-        os.chmod(path, 0o755)
-        return path
+        return write_script(os.path.join(self.bin, name), body)
 
     def flow(self, *args, env=None):
         full = dict(env or os.environ, STUB_ORCA_DIR=self.stub)
@@ -1601,20 +1603,13 @@ class EndToEndTests(FlowCase):
         self.until_ready()
 
     def test_54_settings_in_the_user_folder_leave_the_repository_unchanged(self):
-        remote, hub = os.path.join(self.dir, "remote.git"), os.path.join(self.dir, "hub")
-        os.makedirs(remote)
+        remote, hub = self.add_origin(), os.path.join(self.dir, "hub")
         os.makedirs(hub)
-        git(remote, "init", "-q", "--bare")
-        git(self.repo, "remote", "add", "origin", remote)
-        git(self.repo, "push", "-q", "origin", "main")
         self.script("gh", f'exec "{sys.executable}" "{STUB_GH}" "$@"')
         self.put(self.ready("DV-01"))
         with open(self.settings, encoding="utf-8") as f:
             data = dict(json.load(f), pull_requests=True)
-        self.settings = flow.user_config_path(self.board_path, self.repo)
-        os.makedirs(os.path.dirname(self.settings))
-        with open(self.settings, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        self.settings = write_json(flow.user_config_path(self.board_path, self.repo), data)
         before = git(self.repo, "rev-parse", "main"), git(self.repo, "status", "--porcelain")
         env = dict(os.environ, STUB_GH_DIR=hub, STUB_ORCA_DIR=self.stub,
                    PATH=os.pathsep.join([self.bin, os.environ["PATH"]]))

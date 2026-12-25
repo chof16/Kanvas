@@ -78,7 +78,6 @@ class LintCheckTests(unittest.TestCase):
                        f"x = '{hash_sign} not a comment'\n"):
             self.assertEqual(comments(source), [], source)
 
-
     def test_36_inline_git_ranges_are_caught(self):
         for source in ('f"{since}..{until}"', 'f"{base}..HEAD"', 'f"{a}...{b}"', 'f"HEAD..{tip}"'):
             self.assertEqual(inline_ranges(f"x = 1\n{source}\n"), [2], source)

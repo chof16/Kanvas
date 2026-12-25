@@ -35,8 +35,7 @@ ROLE_RULES = {
 }
 SUMMARY_REQUIRED = ("planner", "simplifier")
 
-ACCEPTANCE_STEPS = (("coder", "the Coder"), ("reviewer", "the review"), ("simplifier", "the Simplifier"),
-                    ("retest", "the retest"))
+STEPS_AFTER_CODER = (("reviewer", "the review"), ("simplifier", "the Simplifier"), ("retest", "the retest"))
 NETWORK_TIMEOUT = 120
 CREDENTIALS = re.compile(r"(?<=://)[^/\s]+@")
 MISSING_PERMISSION = re.compile(r"not accessible by|required scopes|must be a collaborator|"
@@ -163,12 +162,18 @@ def revision_range(since, until):
     return "..".join((since, until))
 
 
+def user_folder(windows_variable, variable, default):
+    if os.name == "nt":
+        root = os.environ.get(windows_variable) or os.path.expanduser("~")
+    else:
+        root = os.environ.get(variable) or os.path.expanduser(default)
+    return os.path.join(root, NAME)
+
+
 def state_root():
     if os.environ.get("KANVAS_FLOW_HOME"):
         return os.environ["KANVAS_FLOW_HOME"]
-    if os.name == "nt":
-        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), NAME)
-    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME)
+    return user_folder("LOCALAPPDATA", "XDG_STATE_HOME", "~/.local/state")
 
 
 def board_key(board, repo):
@@ -181,11 +186,7 @@ def default_state_dir(board, repo):
 
 
 def user_config_path(board, repo):
-    if os.name == "nt":
-        root = os.environ.get("APPDATA") or os.path.expanduser("~")
-    else:
-        root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(root, NAME, f"{board_key(board, repo)}.json")
+    return os.path.join(user_folder("APPDATA", "XDG_CONFIG_HOME", "~/.config"), f"{board_key(board, repo)}.json")
 
 
 def settings_path(explicit, board, repo):
@@ -282,9 +283,8 @@ def fill_template(template, contents):
                           if title in pending and words.search(heading.group(1))), None)
             if title:
                 lines += ["", pending.pop(title), ""]
-    for title, text in contents:
-        if title in pending:
-            lines += ["", f"## {title}", "", text]
+    for title, text in pending.items():
+        lines += ["", f"## {title}", "", text]
     return "\n".join(lines).strip() + "\n"
 
 
@@ -885,11 +885,12 @@ class Dispatcher:
 
     def missing_step(self, row):
         coder = self.last_success(row, "coder")
-        for role, step in ACCEPTANCE_STEPS:
-            run = self.last_success(row, role)
-            if not coder or not run or run["rowid"] < coder["rowid"]:
-                return step
-        return ACCEPTANCE_STEPS[0][1]
+        if coder:
+            for role, step in STEPS_AFTER_CODER:
+                run = self.last_success(row, role)
+                if not run or run["rowid"] < coder["rowid"]:
+                    return step
+        return "the Coder"
 
     def open_pull_request(self, task_id):
         row, task = self.store.task(task_id), self.board_task(task_id)
