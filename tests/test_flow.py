@@ -1273,6 +1273,8 @@ class SettingsTests(FlowCase):
         self.assertEqual(order, sorted(order))
         self.assertEqual(flow.fill_template("", contents),
                          "## Summary\n\nwhat\n\n## Tests and flows\n\nchecked\n\n## Not tested\n\nunchecked\n")
+        latest = flow.fill_template("## Latest changes\n\n## Verification\n", contents)
+        self.assertIn("## Verification\n\nchecked", latest)
 
 
 @unittest.skipIf(os.name == "nt", "the stub gh program is a shell script")
@@ -1385,6 +1387,18 @@ class PullRequestTests(FlowCase):
         self.assertIn("- [ ] changelog", body)
         self.assertIn("The review did not see these commits, and only the Reviewer's retest ran after them: work", body)
         self.assertIn("Nothing tested these commits, made after the retest: a late fix", body)
+
+    def test_47_a_retest_recorded_without_its_commit_names_no_commits(self):
+        d = self.dispatcher()
+        self.retested(d, tidy=True)
+        d.store.write("UPDATE runs SET head = '' WHERE role = 'retest'")
+        git(self.repo, "commit", "-qm", "unrelated local work", "--allow-empty")
+        self.accept(d)
+        body = self.calls()[0]["body"]
+        self.assertIn("It is not recorded whether commits were made between the review and the retest.", body)
+        self.assertIn("It is not recorded whether commits were made after the retest.", body)
+        for claim in ("The review did not see", "Nothing tested these commits", "unrelated local work"):
+            self.assertNotIn(claim, body)
 
     def test_48_with_the_setting_off_nothing_is_pushed(self):
         self.config["pull_requests"] = False

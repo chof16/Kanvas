@@ -45,7 +45,7 @@ PERMISSION_HINT = ('The token that gh uses cannot open pull requests. It needs t
                    '"Pull requests: Read and write" (a classic token needs the "repo" scope).')
 TEMPLATE_PATHS = (".github/pull_request_template.md", "pull_request_template.md", "docs/pull_request_template.md")
 TEMPLATE_HEADINGS = (("Not tested", re.compile(r"not tested|untested", re.I)),
-                     ("Tests and flows", re.compile(r"test|verif", re.I)),
+                     ("Tests and flows", re.compile(r"\btest|\bverif", re.I)),
                      ("Summary", re.compile(r"summary|description|^what\b|^changes\b", re.I)))
 HEADING_RE = re.compile(r"^#{1,6}\s+(.+)")
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
@@ -155,6 +155,12 @@ def git(cwd, *args):
     if proc.returncode:
         raise FlowError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout.strip()
+
+
+def revision_range(since, until):
+    if not since or not until:
+        raise FlowError("A git range needs both ends: git reads an empty one as HEAD")
+    return "..".join((since, until))
 
 
 def state_root():
@@ -913,11 +919,17 @@ class Dispatcher:
         rerun = f"`{command}`" if command else "the Reviewer's retest"
         untested = []
         if reviewer and retest:
-            for since, until, what in (
+            for since, until, what, when in (
                     (reviewer["head"], retest["head"],
-                     f"The review did not see these commits, and only {rerun} ran after them"),
-                    (retest["head"], row["branch"], "Nothing tested these commits, made after the retest")):
-                subjects = git(self.repo, "log", "--reverse", "--format=%s", f"{since}..{until}").splitlines()
+                     f"The review did not see these commits, and only {rerun} ran after them",
+                     "between the review and the retest"),
+                    (retest["head"], row["branch"], "Nothing tested these commits, made after the retest",
+                     "after the retest")):
+                if not since or not until:
+                    untested.append(f"It is not recorded whether commits were made {when}.")
+                    continue
+                span = revision_range(since, until)
+                subjects = git(self.repo, "log", "--reverse", "--format=%s", span).splitlines()
                 if subjects:
                     untested.append(f"{what}: {'; '.join(subjects)}")
         untested.append("Kanvas Flow does not wait for or read CI.")
@@ -1380,7 +1392,7 @@ class Dispatcher:
             if git(row["worktree"], "rev-parse", "--abbrev-ref", "HEAD") != row["branch"]:
                 return f"The worktree left its branch {row['branch']}."
             if needs_commits and git(row["worktree"], "rev-list", "--count",
-                                     f"{self.config['base_branch']}..HEAD") == "0":
+                                     revision_range(self.config["base_branch"], "HEAD")) == "0":
                 return "Nothing was committed on the branch."
         except (FlowError, OSError) as e:
             return f"The worktree could not be checked: {e}"
