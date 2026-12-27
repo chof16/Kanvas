@@ -12,7 +12,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py` | Dispatcher tests, with a fake runner and a stand-in `orca` program; they start no real agent |
-| `tests/test_lint.py` | The lint step: no flag that weakens the browser, and no comments in the dispatcher's files |
+| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, and one place that looks up the shown card |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |

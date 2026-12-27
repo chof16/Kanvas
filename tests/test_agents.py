@@ -9,9 +9,19 @@ const brief = (n) => n.kind === "worktree"
   ? { worktree: n.name, children: n.children.map(brief) }
   : { [n.kind]: n.kind === "agent" ? n.key.slice(2) : n.key.split(":").pop(), state: n.state, role: n.role, startedBy: n.startedBy,
       children: n.children.map(brief) };
+const sections = agentTree(input.worktrees, b), shown = new Map();
+const walk = (n, tasks) => {
+  if (n.kind === "worktree") tasks = n.tasks.length ? n.tasks : tasks;
+  else for (const id of tasks) shown.set(key(id), (shown.get(key(id)) || new Map()).set(n.key, n.state));
+  n.children.forEach((c) => walk(c, tasks));
+};
+sections.forEach((s) => s.nodes.forEach((n) => walk(n, [])));
+const tally = ([id, states]) => [id, { working: [...states.values()].filter((x) => x === "working").length,
+  blocked: [...states.values()].filter(needsYou).length }];
 console.log(JSON.stringify({
-  sections: agentTree(input.worktrees, b).map((s) => ({ task: s.task && s.task.id, nodes: s.nodes.map(brief) })),
+  sections: sections.map((s) => ({ task: s.task && s.task.id, nodes: s.nodes.map(brief) })),
   counts: [...agentCounts(input.worktrees)],
+  shownCounts: [...shown].map(tally),
 }));
 """
 
@@ -44,7 +54,9 @@ def shown(nodes):
 class AgentTreeTests(unittest.TestCase):
     def build(self, worktrees, tasks=()):
         board = {"kanvas": 1, "title": "Test", "groups": [], "tasks": list(tasks) or [task("DV-01", "doing")]}
-        return json.loads(run_html_js(self, TREE, json.dumps({"board": board, "worktrees": worktrees})))
+        out = json.loads(run_html_js(self, TREE, json.dumps({"board": board, "worktrees": worktrees})))
+        self.assertEqual(dict(out["counts"]), dict(out["shownCounts"]), "cards and the Agents view count differently")
+        return out
 
     def sections(self, worktrees, tasks=()):
         return [(s["task"], shown(s["nodes"])) for s in self.build(worktrees, tasks)["sections"]]
@@ -137,6 +149,20 @@ class AgentTreeTests(unittest.TestCase):
         ]
         self.assertEqual(self.build(worktrees)["counts"],
                          [["DV-01", {"working": 2, "blocked": 2}], ["DV-02", {"working": 0, "blocked": 1}]])
+
+    def test_a_worker_in_a_worktree_without_a_task_counts_for_the_task_it_hangs_under(self):
+        tasks = [task("DV-01", "doing"), task("DV-02", "doing")]
+        worktrees = [
+            worktree("one", [agent("lead")], ["DV-01"]),
+            worktree("fix-tests", [agent("w", "waiting", subagents=[sub("s")])], parent="one"),
+            worktree("deeper", [agent("d")], parent="fix-tests"),
+            worktree("aside", [agent("x", "blocked", parent="lead")]),
+            worktree("two", [agent("y")], ["DV-02"], parent="fix-tests"),
+            worktree("under-two", [agent("z", "waiting")], parent="two"),
+            worktree("loose", [agent("l", "blocked")]),
+        ]
+        self.assertEqual(self.build(worktrees, tasks)["counts"],
+                         [["DV-01", {"working": 3, "blocked": 2}], ["DV-02", {"working": 1, "blocked": 1}]])
 
 
 if __name__ == "__main__":

@@ -146,6 +146,38 @@ class AgentsViewTests(unittest.TestCase):
         self.until("the mark to leave", "!document.querySelector('.cagents')")
         self.assertEqual(self.page.logged(), [])
 
+    def press(self, name, code):
+        for kind in ("keyDown", "keyUp"):
+            self.page.send("Input.dispatchKeyEvent", type=kind, key=name, code=name, windowsVirtualKeyCode=code)
+
+    def test_a_card_marks_a_blocked_worker_in_a_child_worktree_without_a_task(self):
+        child = row(self.worktree("fix-tests"), "refs/heads/work/fix-tests", worktreeId="r::fix",
+                    parentWorktreeId="r::one", agents=[self.agent("w", "waiting")])
+        self.answer(self.rows(one=[self.agent("p1")]) + [child])
+        self.load()
+        self.until("the blocked mark", f"!!{CARD.format('DV-01')}.querySelector('.cagents .cblocked')")
+        self.assertEqual(self.page.js(CARD.format("DV-01") + ".querySelector('.cagents').title"),
+                         "1 agent working, 1 blocked or waiting for you")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_escape_leaves_and_closes_the_task_panel_after_the_board_view_was_shown(self):
+        self.answer(self.rows(one=[self.agent("p1")]))
+        self.load()
+        self.show("board")
+        self.until("the board", "document.querySelectorAll('#kanban .kcard').length === 3")
+        self.show("agents")
+        head = "document.querySelector('#agents section[data-task=\"DV-01\"] button.atask-head')"
+        self.until("the task heading", f"!!{head}")
+        self.page.js(f"{head}.click()")
+        self.until("the task panel", "document.querySelector('#panel .cid')?.textContent === 'DV-01'")
+        self.press("Enter", 13)
+        self.until("the focus in the panel", "document.activeElement === document.querySelector('#panel')")
+        self.press("Escape", 27)
+        self.until("the focus out of the panel", "!document.querySelector('#panel').contains(document.activeElement)", timeout=3)
+        self.press("Escape", 27)
+        self.until("the panel to close", "document.querySelector('#panel').hidden", timeout=3)
+        self.assertEqual(self.page.logged(), [])
+
     def test_a_message_with_html_is_shown_as_text(self):
         message = "<img src=x onerror=\"window.injected=1\"><b>bold</b>"
         self.answer(self.rows(one=[self.agent("p1", lastAssistantMessage=message, toolName="<i>tool</i>")]))

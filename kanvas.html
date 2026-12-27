@@ -1407,21 +1407,7 @@ function forestParents(keys, wanted) {
   return parent;
 }
 
-function agentCounts(worktrees) {
-  const counts = new Map();
-  for (const { agent, worktree } of listedAgents(worktrees).values()) {
-    const states = [agent, ...(agent.subagents || [])].map((a) => a.state);
-    for (const id of worktrees[worktree].tasks) {
-      const c = counts.get(key(id)) || { working: 0, blocked: 0 };
-      c.working += states.filter((x) => x === "working").length;
-      c.blocked += states.filter(needsYou).length;
-      counts.set(key(id), c);
-    }
-  }
-  return counts;
-}
-
-function agentTree(worktrees, b) {
+function agentForest(worktrees) {
   const byPane = listedAgents(worktrees), panes = [...byPane.keys()].sort();
   const bossOf = forestParents(panes, (pane) => (byPane.has(byPane.get(pane).parent) ? byPane.get(pane).parent : undefined));
   const byId = new Map(worktrees.map((w, i) => [w.worktreeId, i]).filter(([id]) => id));
@@ -1437,6 +1423,26 @@ function agentTree(worktrees, b) {
   };
   const anchors = indexes.map(anchorOf);
   const above = forestParents(indexes, (i) => anchors[i]?.worktree);
+  const tasksOf = (i) => { while (i !== undefined && !worktrees[i].tasks.length) i = above.get(i); return i === undefined ? [] : worktrees[i].tasks; };
+  return { byPane, panes, bossOf, indexes, anchors, above, tasksOf };
+}
+
+function agentCounts(worktrees) {
+  const counts = new Map(), { byPane, tasksOf } = agentForest(worktrees);
+  for (const { agent, worktree } of byPane.values()) {
+    const states = [agent, ...(agent.subagents || [])].map((a) => a.state);
+    for (const id of tasksOf(worktree)) {
+      const c = counts.get(key(id)) || { working: 0, blocked: 0 };
+      c.working += states.filter((x) => x === "working").length;
+      c.blocked += states.filter(needsYou).length;
+      counts.set(key(id), c);
+    }
+  }
+  return counts;
+}
+
+function agentTree(worktrees, b) {
+  const { byPane, panes, bossOf, indexes, anchors, above } = agentForest(worktrees);
   const anchored = (worktree, pane) => indexes.filter((i) => above.has(i) && anchors[i].worktree === worktree && anchors[i].pane === pane);
   const byFlow = (w) => b.tasks.some((t) => w.tasks.includes(t.id) && startedBy(t) === FLOW_ACTOR);
   const label = (pane) => { const boss = byPane.get(pane); return worktreeRole(worktrees[boss.worktree]) || boss.agent.agentType || "an agent"; };
@@ -3188,7 +3194,7 @@ function markEdge(p) {
 
 function flash(ids) {
   for (const id of ids) {
-    const el = ui.view === "graph" ? cardEls.get(key(id)) : document.querySelector(`#kanban .kcard[data-id="${CSS.escape(id)}"]`);
+    const el = shownCard(id);
     if (!el) continue;
     el.classList.remove("flash");
     void el.offsetWidth;
@@ -3399,7 +3405,7 @@ function rove() {
   for (const list of document.querySelectorAll("#cards, #kanban [role=listbox]")) list.setAttribute("aria-multiselectable", String(multi.size > 0));
 }
 
-const shownCard = (id) => (id == null ? null : ui.view === "graph" ? cardEls.get(key(id)) : document.querySelector(`#kanban .kcard[data-id="${CSS.escape(id)}"]`));
+const shownCard = (id) => (id == null || ui.view === "agents" ? null : ui.view === "graph" ? cardEls.get(key(id)) : document.querySelector(`#kanban .kcard[data-id="${CSS.escape(id)}"]`));
 
 // Focus that the page moves itself, which leaves the selection as it is.
 let quietFocus = false;
