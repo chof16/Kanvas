@@ -1,12 +1,10 @@
-"""Tests for how kanvas.py finds the board in git worktrees. Run with: python -m unittest discover -s tests -v"""
-
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from test_kanvas import TempBoard, kanvas, task, write_board
+from test_kanvas import TempBoard, kanvas, write_board
 
 GIT = shutil.which("git")
 
@@ -23,13 +21,9 @@ class WorktreeTests(TempBoard):
         super().setUp()
         self.dir = os.path.realpath(self.dir)
         self.path = os.path.join(self.dir, "kanvas.json")
-        self.outside = os.path.realpath(self.folder_outside("kanvas-worktrees-"))
+        self.outside = os.path.realpath(tempfile.mkdtemp(prefix="kanvas-worktrees-"))
+        self.addCleanup(shutil.rmtree, self.outside, ignore_errors=True)
         self.other = os.path.join(self.outside, "side")
-
-    def folder_outside(self, prefix):
-        path = tempfile.mkdtemp(prefix=prefix)
-        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
-        return path
 
     def make_worktree(self, commit_board):
         git(self.dir, "init", "-q")
@@ -48,6 +42,9 @@ class WorktreeTests(TempBoard):
     def read(self, path):
         with open(path, "rb") as f:
             return f.read()
+
+    def state_on(self, board):
+        return kanvas.find_task(kanvas.load_board(board), "DV-02")["state"]
 
     def test_start_in_a_worktree_changes_the_main_board_and_leaves_the_copy(self):
         copy = self.make_worktree(commit_board=True)
@@ -70,7 +67,7 @@ class WorktreeTests(TempBoard):
         write_board(app, self.initial_board())
         self.make_worktree(commit_board=False)
         self.run_cli("start", "DV-02", cwd=self.folder(self.other, "app", "src"))
-        self.assertEqual(kanvas.find_task(kanvas.load_board(app), "DV-02")["state"], "doing")
+        self.assertEqual(self.state_on(app), "doing")
         self.assertEqual(self.get("DV-02")["state"], "todo")
 
     def test_without_a_board_in_the_main_checkout_the_worktree_uses_its_own(self):
@@ -78,7 +75,7 @@ class WorktreeTests(TempBoard):
         copy = self.make_worktree(commit_board=False)
         write_board(copy, self.initial_board())
         self.run_cli("start", "DV-02", cwd=self.other)
-        self.assertEqual(kanvas.find_task(kanvas.load_board(copy), "DV-02")["state"], "doing")
+        self.assertEqual(self.state_on(copy), "doing")
         self.assertFalse(os.path.exists(self.path))
 
     def test_a_subproject_only_the_worktree_has_keeps_its_own_board(self):
@@ -86,7 +83,7 @@ class WorktreeTests(TempBoard):
         new = os.path.join(self.folder(self.other, "new"), "kanvas.json")
         write_board(new, self.initial_board())
         self.run_cli("start", "DV-02", cwd=os.path.dirname(new))
-        self.assertEqual(kanvas.find_task(kanvas.load_board(new), "DV-02")["state"], "doing")
+        self.assertEqual(self.state_on(new), "doing")
         self.assertEqual(self.get("DV-02")["state"], "todo")
 
     def test_board_option_and_variable_win_over_the_main_board(self):
@@ -96,7 +93,7 @@ class WorktreeTests(TempBoard):
             with self.subTest(args=args, env=env):
                 write_board(chosen, self.initial_board())
                 self.run_cli(*args, "start", "DV-02", cwd=self.other, env=env)
-                self.assertEqual(kanvas.find_task(kanvas.load_board(chosen), "DV-02")["state"], "doing")
+                self.assertEqual(self.state_on(chosen), "doing")
                 self.assertEqual(self.get("DV-02")["state"], "todo")
 
     def test_init_in_a_worktree_creates_no_second_board(self):

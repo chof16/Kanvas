@@ -86,11 +86,8 @@ def find_board(start=None):
     """
     folders = list(folder_and_parents(start))
     twins = main_checkout_twins(folders)
-    for d in folders:
-        for folder in (twins.get(d), d):
-            if folder and os.path.isfile(os.path.join(folder, BOARD_FILE)):
-                return os.path.join(folder, BOARD_FILE)
-    return None
+    boards = (os.path.join(folder, BOARD_FILE) for d in folders for folder in (twins.get(d), d) if folder)
+    return next(filter(os.path.isfile, boards), None)
 
 
 def folder_and_parents(start=None):
@@ -104,7 +101,6 @@ def folder_and_parents(start=None):
 
 
 def main_checkout_twins(folders):
-    """Map each folder inside the nearest linked worktree to the same folder in the main checkout."""
     for i, root in enumerate(folders):
         main = main_checkout(root)
         if main:
@@ -113,7 +109,6 @@ def main_checkout_twins(folders):
 
 
 def main_checkout(folder):
-    """Return the main checkout if `folder` is the top of a linked git worktree, else None."""
     link = read_git_file(os.path.join(folder, ".git"))
     if not link.startswith("gitdir:"):
         return None
@@ -1664,15 +1659,8 @@ AGENTS_LINE = "Plan and track work on the Kanvas board; follow .agents/skills/ka
 
 def find_git_top(start=None):
     """Return the top folder of the git repository around `start`, or None."""
-    d = os.path.abspath(start or os.getcwd())
-    while True:
-        # A .git file marks worktrees and submodules.
-        if os.path.exists(os.path.join(d, ".git")):
-            return d
-        parent = os.path.dirname(d)
-        if parent == d:
-            return None
-        d = parent
+    # A .git file marks worktrees and submodules.
+    return next((d for d in folder_and_parents(start) if os.path.exists(os.path.join(d, ".git"))), None)
 
 
 def project_folder(start=None):
