@@ -206,6 +206,12 @@ This needs Kanvas installed with `uv tool install kanvas-board`, as in [Quick st
 
 The browser's **Open to my phone** and **Stop opening to phones** are remembered the same way, so you can also change phone access from the board.
 
+## Project memory
+
+If your agents keep memories in [Engram](https://github.com/Gentleman-Programming/engram), the board can show what they remember about the project. The **Memory** button in the header (on a phone, **Memory** in the Display menu) lists the recent memories by day, searches them, filters them by type and shows each one in full. A task's panel lists the memories that mention its ID.
+
+Kanvas only reads. It asks the Engram daemon on your computer, at `http://127.0.0.1:7437` or at the address in `KANVAS_ENGRAM_URL`, for the project Engram names for the board's folder, and refuses memories of other projects. Whoever can open the board, a phone on your Tailscale network included, can read that project's memories. If Engram is not running, the Memory view says so and the rest of the board works as usual.
+
 ## CLI
 
 You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command> -h` explains one. Agents run the same commands through the project's copy, `python .agents/skills/kanvas/kanvas.py <command>`, so cloud agents and teammates who never installed Kanvas can work on the board too. Messages name the command you typed: `kanvas ...` for the installed command, `python .agents/skills/kanvas/kanvas.py ...` for the project's copy.
