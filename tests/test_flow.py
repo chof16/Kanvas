@@ -1,3 +1,4 @@
+import argparse
 import atexit
 import contextlib
 import io
@@ -26,6 +27,7 @@ atexit.register(shutil.rmtree, FLOW_HOME, True)
 FLOW = os.path.join(ROOT, "kanvas_flow.py")
 DEFAULT_SKILLS = flow.DEFAULTS["skills_folder"]
 STUB = os.path.join(ROOT, "tests", "stub_orca.py")
+STUB_GH = os.path.join(ROOT, "tests", "stub_gh.py")
 DESC = """What it does.
 
 ## Tests to implement
@@ -60,6 +62,20 @@ def make_repo(folder):
     git(repo, "add", ".gitignore")
     git(repo, "commit", "-qm", "start")
     return repo
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return path
+
+
+def write_script(path, body):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\n{body}\n")
+    os.chmod(path, 0o755)
+    return path
 
 
 class FakeWorkspaces(flow.Workspaces):
@@ -111,9 +127,11 @@ class FlowCase(unittest.TestCase):
         self.runner, self.now = FakeRunner(), 1000.0
         self.skills = os.path.join(self.dir, "skills")
         write_skills(self.skills)
-        patcher = mock.patch.dict(flow.DEFAULTS, {"skills_folder": self.skills})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        config_home = os.path.join(self.dir, "config-home")
+        for patcher in (mock.patch.dict(flow.DEFAULTS, {"skills_folder": self.skills}),
+                        mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": config_home, "APPDATA": config_home})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.workspaces = FakeWorkspaces(self.repo, os.path.join(self.dir, "worktrees"))
         self.config = flow.load_config()
         self.config.update(base_branch="main", start_grace_seconds=0, idle_grace_seconds=10, run_timeout_seconds=100)
@@ -121,6 +139,14 @@ class FlowCase(unittest.TestCase):
             settings["runner"] = "fake"
         self.dispatchers = []
         self.addCleanup(lambda: [d.close() for d in self.dispatchers])
+
+    def add_origin(self):
+        remote = os.path.join(self.dir, "remote.git")
+        os.makedirs(remote)
+        git(remote, "init", "-q", "--bare")
+        git(self.repo, "remote", "add", "origin", remote)
+        git(self.repo, "push", "-q", "origin", "main")
+        return remote
 
     def put(self, *tasks):
         groups = [{"id": "DV", "name": "Development"}]
@@ -1399,6 +1425,320 @@ class OrcaDisplayTests(FlowCase):
         self.assertEqual((self.roles(), self.shown()), (["coder", "reviewer"], "DV-01 · Reviewer"))
 
 
+class SettingsTests(FlowCase):
+    def built(self, config=None):
+        made = flow.build(argparse.Namespace(board=self.board_path, repo=None, config=config, state=self.state))
+        self.dispatchers.append(made)
+        return made
+
+    def test_42_pull_requests_are_off_by_default_and_only_true_or_false(self):
+        self.assertIs(flow.load_config()["pull_requests"], False)
+        path = os.path.join(self.dir, "config.json")
+        for value in (True, False):
+            self.assertIs(flow.load_config(write_json(path, {"pull_requests": value}))["pull_requests"], value)
+        for wrong in ("true", 1, 0, None, []):
+            with self.subTest(value=wrong), self.assertRaisesRegex(flow.FlowError, "pull_requests"):
+                flow.load_config(write_json(path, {"pull_requests": wrong}))
+
+    def test_43_the_settings_file_is_chosen_in_order(self):
+        self.put()
+        user = flow.user_config_path(self.board_path, self.repo)
+        self.assertEqual(os.path.dirname(user), os.path.join(self.dir, "config-home", "kanvas-flow"))
+        self.assertEqual(os.path.basename(user), os.path.basename(flow.default_state_dir(self.board_path, self.repo))
+                         + ".json")
+        self.assertEqual((self.built().config_path, self.built().config["parallel"]), (None, 2))
+        write_json(user, {"parallel": 3})
+        self.assertEqual((self.built().config_path, self.built().config["parallel"]), (user, 3))
+        in_repo = write_json(os.path.join(self.repo, "kanvas-flow.json"), {"max_loops": 4})
+        chosen = self.built()
+        self.assertEqual((chosen.config_path, chosen.config["parallel"], chosen.config["max_loops"]), (in_repo, 2, 4))
+        given = write_json(os.path.join(self.dir, "given.json"), {"parallel": 5})
+        self.assertEqual((self.built(given).config_path, self.built(given).config["parallel"]), (given, 5))
+        for path, argument in ((given, given), (in_repo, None), (user, None)):
+            with self.subTest(file=path):
+                if path == user:
+                    os.remove(in_repo)
+                write_json(path, {"pull_request": True})
+                with self.assertRaises(flow.FlowError) as caught:
+                    self.built(argument)
+                self.assertIn(f"Unknown setting in {path}: pull_request", str(caught.exception))
+
+    def test_44_the_base_branch_names_its_remote(self):
+        for name in ("origin", "other"):
+            git(self.repo, "remote", "add", name, os.path.join(self.dir, name))
+        self.assertEqual(flow.remote_and_branch(self.repo, "other/main"), ("other", "main"))
+        self.assertEqual(flow.remote_and_branch(self.repo, "someone/a-branch"), ("origin", "someone/a-branch"))
+        git(self.repo, "config", "branch.main.remote", "other")
+        self.assertEqual(flow.remote_and_branch(self.repo, "main"), ("other", "main"))
+
+    def test_45_a_template_keeps_its_headings_and_gets_every_section(self):
+        contents = (("Summary", "what"), ("Tests and flows", "checked"), ("Not tested", "unchecked"))
+        filled = flow.fill_template("<!--\n## Summary\n-->\n## Description\n\n## How was it tested?\n\n- [ ] by hand\n",
+                                    contents)
+        self.assertNotIn("<!--", filled)
+        order = [filled.index(part) for part in ("## Description", "what", "## How was it tested?", "checked",
+                                                 "- [ ] by hand", "## Not tested", "unchecked")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(flow.fill_template("", contents),
+                         "## Summary\n\nwhat\n\n## Tests and flows\n\nchecked\n\n## Not tested\n\nunchecked\n")
+        latest = flow.fill_template("## Latest changes\n\n## Verification\n", contents)
+        self.assertIn("## Verification\n\nchecked", latest)
+
+
+@unittest.skipIf(os.name == "nt", "the stub gh program is a shell script")
+class PullRequestTests(FlowCase):
+    BRANCH = "tarea/DV-01-sum-two-numbers"
+    URL = "https://github.test/owner/repo/pull/1"
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.add_origin()
+        self.hub = os.path.join(self.dir, "hub")
+        bin_folder = os.path.join(self.dir, "bin")
+        os.makedirs(self.hub)
+        os.makedirs(bin_folder)
+        write_script(os.path.join(bin_folder, "gh"), f'exec "{sys.executable}" "{STUB_GH}" "$@"')
+        patcher = mock.patch.dict(os.environ, {"STUB_GH_DIR": self.hub,
+                                               "PATH": os.pathsep.join([bin_folder, os.environ["PATH"]])})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config["pull_requests"] = True
+        self.put(self.ready("DV-01", title="Sum two numbers"))
+
+    def hook(self):
+        path = os.path.join(self.remote, "hooks", "pre-receive")
+        write_script(path, 'echo "this branch is protected, see https://someone:s3cret@example.test/x" >&2\nexit 1')
+        return path
+
+    def stored(self, name, data=None):
+        path = os.path.join(self.hub, name)
+        if data is not None:
+            write_json(path, data)
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def calls(self, command="pr create"):
+        return [call for call in self.stored("calls.json") if call["command"] == command]
+
+    def remote_refs(self):
+        out = git(self.remote, "for-each-ref", "--format=%(refname) %(objectname)")
+        return dict(line.split() for line in out.splitlines())
+
+    def pr_notes(self, tid="DV-01"):
+        return [text for text in self.notes(tid) if text.startswith(("Pull request:", "No pull request"))]
+
+    def retested(self, d, tidy=False):
+        d.tick()
+        for _ in range(2):
+            self.play(d, "DV-01", summary="It sums.")
+        if tidy:
+            self.commit(self.spec("DV-01").cwd, "tidy.txt")
+        self.play(d, "DV-01")
+        self.play(d, "DV-01")
+        self.assertEqual(self.stage(d, "DV-01"), "ready")
+
+    def accept(self, d):
+        self.human("DV-01", "done")
+        d.tick()
+
+    def test_46_accepting_pushes_only_the_task_branch_and_opens_one_pull_request(self):
+        d = self.dispatcher()
+        self.retested(d)
+        self.assertIn("then pushed and a pull request is opened", self.notes("DV-01")[-1])
+        git(self.repo, "commit", "-qm", "local only", "--allow-empty")
+        git(self.repo, "tag", "-a", "-m", "tag", "v1", self.BRANCH)
+        git(self.repo, "config", "push.followTags", "true")
+        git(self.repo, "branch", "side")
+        before = self.remote_refs()
+        self.assertEqual(self.calls(), [])
+        self.accept(d)
+        tip = git(self.repo, "rev-parse", self.BRANCH)
+        self.assertEqual(self.remote_refs(), dict(before, **{f"refs/heads/{self.BRANCH}": tip}))
+        self.assertEqual(self.pr_notes(), [f"Pull request: {self.URL}"])
+        [create] = self.calls()
+        for option, value in (("--repo", self.remote), ("--head", self.BRANCH), ("--base", "main"),
+                              ("--title", "Sum two numbers (DV-01)")):
+            self.assertEqual(create["args"][create["args"].index(option) + 1], value, option)
+        for expected in ("## Summary", "It sums.", "- T1: adds two numbers", "- F1: Run it", "## Not tested",
+                         "does not wait for or read CI"):
+            self.assertIn(expected, create["body"])
+        self.assertNotIn("The review did not see", create["body"])
+        d.tick()
+        self.dispatcher().tick()
+        self.assertEqual((len(self.calls()), len(self.pr_notes())), (1, 1))
+
+    def test_47_the_body_follows_the_template_and_names_what_nothing_checked(self):
+        os.makedirs(os.path.join(self.repo, ".github"))
+        with open(os.path.join(self.repo, ".github", "PULL_REQUEST_TEMPLATE.md"), "w", encoding="utf-8") as f:
+            f.write("## What changes\n\n## Checklist\n\n- [ ] changelog\n")
+        git(self.repo, "add", ".github")
+        git(self.repo, "commit", "-qm", "template")
+        d = self.dispatcher()
+        self.retested(d, tidy=True)
+        self.commit(self.workspaces.at(self.BRANCH), "late.txt")
+        git(self.workspaces.at(self.BRANCH), "commit", "--amend", "-qm", "a late fix")
+        self.accept(d)
+        body = self.calls()[0]["body"]
+        self.assertTrue(body.startswith("## What changes\n\nSum two numbers (DV-01)"), body)
+        self.assertIn("- [ ] changelog", body)
+        self.assertIn("The review did not see these commits, and only the Reviewer's retest ran after them: work", body)
+        self.assertIn("Nothing tested these commits, made after the retest: a late fix", body)
+
+    def test_47_a_retest_recorded_without_its_commit_names_no_commits(self):
+        d = self.dispatcher()
+        self.retested(d, tidy=True)
+        d.store.write("UPDATE runs SET head = '' WHERE role = 'retest'")
+        git(self.repo, "commit", "-qm", "unrelated local work", "--allow-empty")
+        self.accept(d)
+        body = self.calls()[0]["body"]
+        self.assertIn("It is not recorded whether commits were made between the review and the retest.", body)
+        self.assertIn("It is not recorded whether commits were made after the retest.", body)
+        for claim in ("The review did not see", "Nothing tested these commits", "unrelated local work"):
+            self.assertNotIn(claim, body)
+
+    def test_48_with_the_setting_off_nothing_is_pushed(self):
+        self.config["pull_requests"] = False
+        d = self.dispatcher()
+        self.retested(d)
+        self.assertEqual(self.notes("DV-01")[-1], "Reviewed, simplified and retested. Mark it done to accept it; "
+                                                  "its branch is not pushed or merged yet.")
+        before, notes = self.remote_refs(), self.notes("DV-01")
+        self.accept(d)
+        self.config["pull_requests"] = True
+        d.tick()
+        self.dispatcher().tick()
+        self.assertEqual((self.remote_refs(), self.notes("DV-01"), self.stored("calls.json")), (before, notes, []))
+
+    def test_49_done_before_the_retest_names_the_missing_step(self):
+        before = self.remote_refs()
+        for number, step in enumerate(("the Coder", "the review", "the Simplifier", "the retest")):
+            with self.subTest(step=step):
+                tid = f"DV-1{number}"
+                self.put(self.ready(tid))
+                d = self.dispatcher()
+                d.tick()
+                for _ in range(number):
+                    self.play(d, tid)
+                self.human(tid, "done")
+                d.tick()
+                d.tick()
+                self.dispatcher().tick()
+                self.assertEqual(self.pr_notes(tid),
+                                 [f"No pull request: the task was marked done before {step} had finished. The branch "
+                                  f"tarea/{tid}-task-{tid.lower()} was not pushed."])
+        self.assertEqual((self.remote_refs(), self.stored("calls.json")), (before, []))
+
+    def test_49_work_after_a_retest_needs_another_retest(self):
+        d = self.dispatcher()
+        self.retested(d)
+        self.human("DV-01", "todo", "Sent back: more")
+        d.tick()
+        d.tick()
+        self.assertEqual(self.spec("DV-01").role, "coder")
+        self.accept(d)
+        self.assertIn("before the Coder had finished", self.pr_notes()[-1])
+        self.assertEqual(self.stored("calls.json"), [])
+
+    def test_50_a_refused_push_leaves_one_note_and_a_restart_retries(self):
+        hook = self.hook()
+        d = self.dispatcher()
+        self.retested(d)
+        tip, before = git(self.repo, "rev-parse", self.BRANCH), self.remote_refs()
+        self.accept(d)
+        d.tick()
+        self.dispatcher().tick()
+        [note] = self.pr_notes()
+        for expected in (f"The push of {self.BRANCH} to origin failed", "this branch is protected",
+                         "resume DV-01"):
+            self.assertIn(expected, note)
+        self.assertIn("https://example.test/x", note)
+        self.assertNotIn("s3cret", note)
+        self.assertEqual((self.remote_refs(), git(self.repo, "rev-parse", self.BRANCH)), (before, tip))
+        self.assertEqual(self.stored("calls.json"), [])
+        os.remove(hook)
+        d.tick()
+        self.assertEqual(self.stored("calls.json"), [])
+        restarted = self.dispatcher()
+        restarted.tick()
+        restarted.tick()
+        self.assertEqual((len(self.calls()), self.pr_notes()[-1]), (1, f"Pull request: {self.URL}"))
+
+    def test_50_a_refused_pull_request_names_the_permission_and_resume_retries(self):
+        self.stored("refuse.json", {"pr create": "pull request create failed: GraphQL: Resource not accessible by "
+                                                 "personal access token (createPullRequest)"})
+        d = self.dispatcher()
+        self.retested(d)
+        self.accept(d)
+        d.tick()
+        d.resume("DV-01")
+        d.tick()
+        [note] = self.pr_notes()
+        for expected in ("Resource not accessible", '"Pull requests: Read and write"'):
+            self.assertIn(expected, note)
+        self.assertIn(f"refs/heads/{self.BRANCH}", self.remote_refs())
+        self.stored("refuse.json", {})
+        d.resume("DV-01")
+        d.tick()
+        d.tick()
+        self.dispatcher().tick()
+        self.assertEqual((len(self.stored("pulls.json")), self.pr_notes()[1:]), (1, [f"Pull request: {self.URL}"]))
+
+    def test_51_a_restart_between_the_push_and_the_note_never_opens_a_second_one(self):
+        d = self.dispatcher()
+        self.retested(d)
+        with mock.patch.object(flow, "pull_request", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.accept(d)
+        self.assertIn(f"refs/heads/{self.BRANCH}", self.remote_refs())
+        self.assertEqual(self.pr_notes(), [])
+        with mock.patch.object(flow.Dispatcher, "note_accepted", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.dispatcher().tick()
+        self.dispatcher().tick()
+        self.assertEqual((len(self.calls()), self.pr_notes()), (1, [f"Pull request: {self.URL}"]))
+
+    def test_52_an_existing_pull_request_is_reused(self):
+        d = self.dispatcher()
+        self.retested(d)
+        existing = "https://github.test/owner/repo/pull/7"
+        self.stored("pulls.json", [{"url": existing, "head": self.BRANCH, "base": "main", "state": "OPEN",
+                                    "headRefOid": "0" * 40, "isCrossRepository": False}])
+        self.accept(d)
+        self.assertEqual((self.calls(), self.pr_notes()), ([], [f"Pull request: {existing}"]))
+        self.human("DV-01", "review")
+        d.tick()
+        self.commit(self.workspaces.at(self.BRANCH), "more.txt")
+        self.accept(d)
+        self.assertEqual((self.calls(), self.pr_notes()), ([], [f"Pull request: {existing}"]))
+        self.assertEqual(self.remote_refs()[f"refs/heads/{self.BRANCH}"], git(self.repo, "rev-parse", self.BRANCH))
+
+    def test_53_yolo_and_tasks_accepted_before_the_upgrade_get_none(self):
+        self.put(self.ready("DV-01", title="Sum two numbers"), self.ready("DV-02", yolo=True),
+                 self.ready("DV-03", ["DV-02"], yolo=True))
+        d = self.dispatcher()
+        self.retested(d)
+        for _ in range(4):
+            self.play(d, "DV-02")
+        self.assertEqual((self.stage(d, "DV-02"), self.get("DV-02")["state"]), ("ready", "done"))
+        self.human("DV-01", "done")
+        for statement in ("CREATE TABLE old AS SELECT task_id, born, stage, branch, worktree, loops, feedback, "
+                          "mark, started, creating, yolo_done, reviewed, merged_at FROM tasks",
+                          "DROP TABLE tasks", "ALTER TABLE old RENAME TO tasks"):
+            d.store.write(statement)
+        d.close()
+        upgraded = self.dispatcher()
+        upgraded.tick()
+        upgraded.tick()
+        self.assertEqual((self.stored("calls.json"), self.pr_notes("DV-01"), self.pr_notes("DV-02")), ([], [], []))
+        self.human("DV-02", "review")
+        upgraded.tick()
+        self.human("DV-02", "done")
+        upgraded.tick()
+        self.assertEqual((len(self.calls()), self.pr_notes("DV-02")), (1, [f"Pull request: {self.URL}"]))
+
+
 @unittest.skipIf(os.name == "nt", "the stub orca program is a shell script")
 class EndToEndTests(FlowCase):
     def setUp(self):
@@ -1415,11 +1755,7 @@ class EndToEndTests(FlowCase):
                        "test_command": ["{python}", "-c", "pass"]}, f)
 
     def script(self, name, body):
-        path = os.path.join(self.bin, name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\n{body}\n")
-        os.chmod(path, 0o755)
-        return path
+        return write_script(os.path.join(self.bin, name), body)
 
     def flow(self, *args, env=None):
         full = dict(env or os.environ, STUB_ORCA_DIR=self.stub)
@@ -1467,6 +1803,37 @@ class EndToEndTests(FlowCase):
         self.assertEqual((worktree["parent"], worktree["displayName"]), ("id:repo::/here", "DV-01 · Ready"))
         self.assertEqual([args[args.index("--display-name") + 1] for args in data["sets"]],
                          [f"DV-01 · {role}" for role in ("Coder", "Reviewer", "Simplifier", "Retest", "Ready")])
+
+    def test_54_settings_in_the_user_folder_leave_the_repository_unchanged(self):
+        remote, hub = self.add_origin(), os.path.join(self.dir, "hub")
+        os.makedirs(hub)
+        self.script("gh", f'exec "{sys.executable}" "{STUB_GH}" "$@"')
+        self.put(self.ready("DV-01"))
+        with open(self.settings, encoding="utf-8") as f:
+            data = dict(json.load(f), pull_requests=True)
+        self.settings = write_json(flow.user_config_path(self.board_path, self.repo), data)
+        before = git(self.repo, "rev-parse", "main"), git(self.repo, "status", "--porcelain")
+        env = dict(os.environ, STUB_GH_DIR=hub, STUB_ORCA_DIR=self.stub,
+                   PATH=os.pathsep.join([self.bin, os.environ["PATH"]]))
+        env.pop("KANVAS_BOARD", None)
+
+        def run():
+            proc = subprocess.run([sys.executable, FLOW, "--board", self.board_path, "--state", self.state, "run",
+                                   "--once"], capture_output=True, encoding="utf-8", env=env, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return proc.stdout
+
+        self.assertIn(f"Config: {self.settings}", run())
+        deadline = time.monotonic() + 60
+        while not any(n.startswith("Reviewed, simplified") for n in self.notes("DV-01")):
+            self.assertLess(time.monotonic(), deadline, self.notes("DV-01"))
+            time.sleep(0.2)
+            run()
+        self.human("DV-01", "done")
+        run()
+        self.assertEqual(self.notes("DV-01")[-1], "Pull request: https://github.test/owner/repo/pull/1")
+        self.assertEqual((git(self.repo, "rev-parse", "main"), git(self.repo, "status", "--porcelain")), before)
+        self.assertEqual(git(remote, "rev-parse", "main"), before[0])
 
     def test_24_nothing_depends_on_engram(self):
         calls = os.path.join(self.dir, "engram-calls")

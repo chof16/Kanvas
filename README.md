@@ -312,14 +312,14 @@ The Planner never runs in your main clone. Each run gets a temporary worktree on
 
 In Orca, a task's worktree (and a Planner's temporary one) is a child of the worktree you started Kanvas Flow from, and its display name says which role is working: `VS-08 · Coder`, `VS-08 · Reviewer`, `VS-08 · Simplifier`, `VS-08 · Retest`, and `VS-08 · Ready` when it waits for you to accept it. The parent is the worktree, not the conversation in it. A worktree you renamed keeps your name, and its comment is left to the agents. If Orca refuses the parent or the name, the task runs anyway and the log says why. `parent_worktree` in `kanvas-flow.json` names another parent, as an absolute path or an Orca selector such as `branch:main`; `none` gives no parent, as does starting from outside Orca.
 
-Pull requests, CI and merging are not automated yet. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
+CI and merging are not automated. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
 
 | Command | What it does |
 |---------|--------------|
 | `run [--once]` | Watch the board and dispatch; `--once` makes one pass |
 | `status` | Tasks, running agents and recent events |
 | `logs ID` | What a task's agents printed |
-| `resume ID` | Let a stopped task try again |
+| `resume ID` | Let a stopped task, or a failed pull request, try again |
 | `env` | Print the line that sets `KANVAS_BOARD`, so agents you start yourself use the same board |
 
 Every role is told to hand file reading to a subagent on its `reader` model (`claude-haiku-5-5` for Claude; empty for another agent until you set it, and then the agent reads for itself). What it reports about the code is kept as Markdown in the state folder, with the commit it describes, so later runs can find code to reuse; the prompts treat it as out of date for files changed since, and the Reviewer still reads the diff itself. Planner and Simplifier must leave that summary.
@@ -328,7 +328,29 @@ Summaries stay private to their project unless its `kanvas-flow.json` sets `shar
 
 Runs, events and logs are kept in SQLite in your user state folder (`~/.local/state/kanvas-flow/` on Linux; `KANVAS_FLOW_HOME` changes it), never in the repository. Restarting it collects the agents already running and starts nothing twice.
 
-`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false), `parent_worktree` (where you start it) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
+The settings come from one file: the one given with `--config`, else `kanvas-flow.json` in the repository, else your own file for that board. With none, the defaults apply. Your own file keeps Kanvas Flow out of the project: it is `<repository folder>-<board hash>.json`, named like the board's state folder, in `~/.config/kanvas-flow/` (`XDG_CONFIG_HOME` changes it; `%APPDATA%\kanvas-flow\` on Windows). `run` prints its path when no file is found. A file created while the dispatcher runs is read after a restart.
+
+It sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false), `pull_requests` (false), `parent_worktree` (where you start it) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
+
+### Who pushes, who opens the pull request and who merges
+
+| Step | Who does it |
+|------|-------------|
+| Commit on the task's branch | the agents |
+| Push the branch and open the pull request | the dispatcher, after you mark the task done, when `pull_requests` is `true` |
+| Merge | you, never an agent or the dispatcher |
+
+Marking a task done stops its agent. No agent pushes, opens a pull request or merges.
+
+### Pull requests
+
+With `"pull_requests": true`, marking a task done after its retest passed pushes its branch and opens one pull request against `base_branch`, then notes the link on the task. It needs the [GitHub CLI](https://cli.github.com/) signed in with a token that may write pull requests ("Pull requests: Read and write", or `repo` for a classic token), and the base branch already on the remote. The remote is the one `base_branch` names (`origin/main`), else the one the local branch tracks, else `origin`.
+
+- Only the task's branch is pushed, never with force, and the base branch is never pushed. Nothing is merged.
+- The body follows the repository's pull request template when it has one (`.github/`, the root or `docs/`): the summary, the approved tests and flows, and what was not tested go under the matching headings, or are added at the end. It names the commits made after the review or the retest. Where the retest's commit was not recorded (a `test_command` retest run by an earlier version), it says so and names none.
+- A task you mark done before its review, Simplifier and retest finished gets no pull request; a note says which step is missing.
+- If the push or GitHub refuses, a note gives the reason and the branch stays as it is. Restart the dispatcher or run `resume ID` to try again. An existing pull request for the branch is reused.
+- A task that YOLO marks done gets none. To publish it, move it back to Review and mark it done yourself. Tasks already done when you turn the setting on get none either.
 
 ### Role skills
 
@@ -340,6 +362,8 @@ The four role prompts are not in this repository. The dispatcher reads them from
 | `kanvas-coder/SKILL.md` | follow AGENTS.md; implement every approved test and flow; run the tests; commit on its branch and leave nothing uncommitted; not push, merge or change branch |
 | `kanvas-reviewer/SKILL.md` | change no file; check the branch's diff and every approved test and flow by ID; put what must be fixed in a note; report "ok" only when nothing must be |
 | `kanvas-simplifier/SKILL.md` | simplify only what the branch changed; keep every test and flow working and weaken no test; run the tests and commit; not push, merge or change branch |
+
+All four also say who pushes, who opens the pull request and who merges, as in the table above, and that marking a task done stops its agent.
 
 Each file starts with frontmatter (`name`, `description`, and `disable-model-invocation: true` so that no agent uses it unasked), which the dispatcher leaves out of the prompt. To each prompt it adds the task, its tests and flows, the latest notes, the board commands, the result file's format and the rules it depends on. To call them yourself in Claude Code, link each folder into `~/.claude/skills/`.
 

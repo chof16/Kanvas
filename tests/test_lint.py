@@ -8,7 +8,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
-COMMENT_FREE = ("kanvas_flow.py", "tests/test_flow.py", "tests/stub_orca.py", "tests/test_lint.py")
+COMMENT_FREE = ("kanvas_flow.py", "tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py",
+                "tests/test_lint.py")
 DOCUMENTATION = (".md", ".rst", ".txt")
 BOARD_FILE = "kanvas.json"
 PAGE = "kanvas.html"
@@ -16,6 +17,7 @@ CARD_LOOKUP = "#kanban .kcard[data-id="
 CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
 LICENSE = re.compile(r"SPDX-License-Identifier|Copyright|Licensed under")
+INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
 
 
 def banned_flags(text):
@@ -38,6 +40,10 @@ def comments(source):
         header = []
     return [(token.start[0], token.string) for token in header + others
             if not (token.start == (1, 0) and token.string.startswith("#!")) and not DIRECTIVE.match(token.string)]
+
+
+def inline_ranges(source):
+    return [number for number, line in enumerate(source.splitlines(), 1) if INLINE_RANGE.search(line)]
 
 
 def repository_files():
@@ -84,6 +90,12 @@ class LintCheckTests(unittest.TestCase):
                        f"x = '{hash_sign} not a comment'\n"):
             self.assertEqual(comments(source), [], source)
 
+    def test_36_inline_git_ranges_are_caught(self):
+        for source in ('f"{since}..{until}"', 'f"{base}..HEAD"', 'f"{a}...{b}"', 'f"HEAD..{tip}"'):
+            self.assertEqual(inline_ranges(f"x = 1\n{source}\n"), [2], source)
+        for source in ('revision_range(since, until)', 'f"{text[:50]}..."', '"..".join((since, until))'):
+            self.assertEqual(inline_ranges(source), [], source)
+
 
 class RepositoryLintTests(unittest.TestCase):
     def test_no_code_or_workflow_weakens_the_browser(self):
@@ -110,6 +122,10 @@ class RepositoryLintTests(unittest.TestCase):
     def test_the_dispatcher_files_have_no_comments(self):
         found = [f"{name}:{number}: {comment}" for name in COMMENT_FREE for number, comment in comments(read(name))]
         self.assertEqual(found, [], "name things so the code explains itself")
+
+    def test_the_dispatcher_builds_no_git_range_inline(self):
+        found = [f"kanvas_flow.py:{number}" for number in inline_ranges(read("kanvas_flow.py"))]
+        self.assertEqual(found, [], "use revision_range, which refuses an empty end: git reads it as HEAD")
 
 
 if __name__ == "__main__":
