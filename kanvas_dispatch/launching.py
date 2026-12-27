@@ -1,0 +1,107 @@
+import os
+import re
+import sys
+
+from kanvas_dispatch import agent_runners, checklists, flow_settings, git_commands, skills
+from kanvas_dispatch.flow_errors import FlowError, Refused
+
+
+ROLE_RULES = {
+    "planner": 'End the description with a list under "## Tests to implement" and one under "## Flows to test". '
+               "Change and commit nothing in your folder.",
+    "coder": "Read a file yourself before you edit it, whatever a summary says.",
+    "reviewer": "Read the actual diff of the branch against where it started yourself. Never judge it from a summary.",
+    "simplifier": "Your reading summary says what each changed file does and what needs refactoring. "
+                  "Read a file yourself before you edit it.",
+}
+SUMMARY_REQUIRED = ("planner", "simplifier")
+
+
+def retry_hint(role):
+    return "Ask for changes on the proposal to try again." if role == "planner" else "Reply to try again."
+
+
+class Launching:
+    def launch(self, task, role, cwd, row, key=None):
+        born = str(task.get("at") or "")
+        if not key:
+            number = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND born = ? AND role = ?",
+                                    task["id"], born, role)["n"] + 1
+            key = f"{task['id']}:{role}:{born}:{number}"
+        result = os.path.join(self.state_dir, "results", re.sub(r"[^A-Za-z0-9._-]+", "-", key) + ".json")
+        command = None
+        if role == "retest" and self.config["test_command"]:
+            runner, settings = "command", {"agent": "", "model": "", "effort": ""}
+            command = [sys.executable if a == "{python}" else a for a in self.config["test_command"]]
+        else:
+            settings = self.config["roles"]["reviewer" if role == "retest" else role]
+            runner = settings["runner"]
+        spec = agent_runners.RunSpec(key, task["id"], role, settings["agent"], settings["model"], settings["effort"], cwd,
+                                     "" if command else self.prompt(task, role, settings, cwd, result, row), result, command)
+        head = git_commands.git(cwd, "rev-parse", "HEAD")
+        if os.path.exists(result):
+            os.remove(result)
+        self.store.write("INSERT INTO runs (key, task_id, born, role, state, runner, agent, model, effort, cwd, "
+                         "result_path, started, head) VALUES (?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?)",
+                         key, task["id"], born, role, runner, spec.agent, spec.model, spec.effort, cwd, result,
+                         self.clock(), head)
+        self.event(task["id"], f"{role} starting", run=key)
+        try:
+            handle = self.runners[runner].start(spec)
+        except Refused as e:
+            with self.store.atomic():
+                self.end_run(self.store.active_run(task["id"]), "failed", str(e))
+                self.ask_human(task["id"], f"The {role} could not be started: {str(e)[:800]}\n{retry_hint(role)}")
+            return
+        except (FlowError, OSError) as e:
+            self.event(task["id"], "start unconfirmed", str(e), key)
+            return
+        self.store.update("runs", key, state="running", handle=handle)
+
+    def prompt(self, task, role, settings, cwd, result, row):
+        name = "reviewer" if role == "retest" else role
+        text = self.skill(name)
+        if not text:
+            raise FlowError(f"The skill {skills.skill_name(name)} is missing or empty")
+        command = f'"{sys.executable}" "{flow_settings.KANVAS_PY}" --board "{self.board_path}" --as {settings["agent"]}-{name}'
+        task_id = task["id"]
+        lines = [text, "", "## Your assignment", "", f"- Task: {task_id}, {task['title']}", f"- Folder: {cwd}"]
+        if row:
+            lines.append(f"- Branch: {row['branch']}, started from {self.config['base_branch']}")
+        if role == "retest":
+            lines.append("- This is the retest after Simplifier: run the tests and report. Change nothing.")
+        lines += ["- Everything you need is here and on the board. Do not depend on a memory or chat service.",
+                  "", "Description:", "", (task.get("desc") or "(none)")[:6000]]
+        checks = checklists.checklist(task.get("desc", "")) if role in ("coder", "reviewer", "simplifier") else []
+        if checks:
+            lines += ["", "Approved tests and flows, by ID:", ""] + [f"- {key}: {item}" for key, item in checks]
+        notes = [f"- {n.get('by')}: {n.get('text')}"[:1000] for n in (task.get("notes") or [])[-8:]]
+        if notes:
+            lines += ["", "Latest notes on the board:", ""] + notes
+        if role == "coder" and row and row["feedback"]:
+            lines += ["", "Fix this first:", "", row["feedback"][:4000]]
+        lines += self.reading_lines(settings["reader"])
+        lines += ["", "## Rules that always apply", "", f"- {ROLE_RULES[name]}"]
+        lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
+                  f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
+        if role == "planner":
+            lines += [f'    {command} edit {task_id} --file DESCRIPTION.md -m "What changed"',
+                      f'    {command} propose GROUP "Title" --file DESCRIPTION.md', "",
+                      "Write DESCRIPTION.md outside the repository."]
+        lines += ["", "Do not run start, finish or pause: the dispatcher moves the task.", "",
+                  "## Result file", "", "When you are done, write this JSON to a temporary file and rename it to:", "",
+                  f"    {result}", ""]
+        if role == "reviewer":
+            example = ", ".join(f'"{key}": "pass"' for key, _ in checks)
+            lines += [f'    {{"status": "ok", "summary": "...", "reading": "...", "checks": {{{example}}}}}', "",
+                      'Give every ID above "pass", "fail" or "not run". Only "pass" for all of them lets the task go on.']
+        else:
+            lines.append('    {"status": "ok", "summary": "...", "reading": "..."}')
+        needed = "Required" if role in SUMMARY_REQUIRED else "Optional"
+        lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).',
+                  f'reading is the Markdown summary of the files you read, naming each file. {needed}.', ""]
+        return "\n".join(lines)
+
+    def spec_of(self, run):
+        return agent_runners.RunSpec(run["key"], run["task_id"], run["role"], run["agent"], run["model"], run["effort"], run["cwd"],
+                                     "", run["result_path"], None)

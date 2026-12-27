@@ -4,7 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
-from test_kanvas import TempBoard, kanvas, write_board
+from test_kanvas import TempBoard, write_board
+from kanvas_board import board_files, board_model
 
 GIT = shutil.which("git")
 
@@ -44,7 +45,7 @@ class WorktreeTests(TempBoard):
             return f.read()
 
     def state_on(self, board):
-        return kanvas.find_task(kanvas.load_board(board), "DV-02")["state"]
+        return board_model.find_task(board_files.load_board(board), "DV-02")["state"]
 
     def test_start_in_a_worktree_changes_the_main_board_and_leaves_the_copy(self):
         copy = self.make_worktree(commit_board=True)
@@ -112,11 +113,11 @@ class WorktreeTests(TempBoard):
         git(self.dir, "submodule", "add", "-q", library, "library")
         inside = os.path.join(self.dir, "library")
         self.assertTrue(os.path.isfile(os.path.join(inside, ".git")))
-        self.assertIsNone(kanvas.main_checkout(inside))
-        self.assertEqual(kanvas.find_board(inside), self.path)
+        self.assertIsNone(board_files.main_checkout(inside))
+        self.assertEqual(board_files.find_board(inside), self.path)
         own = os.path.join(inside, "kanvas.json")
         write_board(own, self.initial_board())
-        self.assertEqual(kanvas.find_board(inside), own)
+        self.assertEqual(board_files.find_board(inside), own)
 
     def test_a_worktree_of_a_bare_repository_uses_its_own_board(self):
         self.make_worktree(commit_board=True)
@@ -126,9 +127,9 @@ class WorktreeTests(TempBoard):
                 git(self.outside, "clone", "-q", "--bare", self.dir, bare)
                 checkout = os.path.join(self.outside, "from-" + label)
                 git(bare, "worktree", "add", "-q", "--detach", checkout)
-                write_board(os.path.join(os.path.dirname(bare), "kanvas.json"), kanvas.new_board("beside the repository"))
-                self.assertIsNone(kanvas.main_checkout(checkout))
-                self.assertEqual(kanvas.find_board(checkout), os.path.join(checkout, "kanvas.json"))
+                write_board(os.path.join(os.path.dirname(bare), "kanvas.json"), board_files.new_board("beside the repository"))
+                self.assertIsNone(board_files.main_checkout(checkout))
+                self.assertEqual(board_files.find_board(checkout), os.path.join(checkout, "kanvas.json"))
 
     def test_a_damaged_git_file_does_not_break_the_search(self):
         inside = self.folder(self.dir, "broken")
@@ -137,8 +138,8 @@ class WorktreeTests(TempBoard):
             with self.subTest(content=content):
                 with open(link, "wb") as f:
                     f.write(content)
-                self.assertIsNone(kanvas.main_checkout(inside))
-                self.assertEqual(kanvas.find_board(inside), self.path)
+                self.assertIsNone(board_files.main_checkout(inside))
+                self.assertEqual(board_files.find_board(inside), self.path)
 
 
 if __name__ == "__main__":

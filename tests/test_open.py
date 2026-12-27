@@ -2,6 +2,8 @@ import contextlib
 import io
 import json
 import os
+import webbrowser
+import socket
 import shutil
 import signal
 import sys
@@ -10,7 +12,10 @@ import threading
 import unittest
 from unittest import mock
 
-from test_kanvas import SCRIPT, TempBoard, kanvas, write_board
+from test_kanvas import SCRIPT, TempBoard, write_board
+from kanvas_board import (
+    board_files, board_server, cli, errors, login_service, open_command, running_server,
+)
 
 WITHOUT_SCREEN = {"SSH_CONNECTION": "100.64.0.9 50000 100.64.0.7 22"}
 
@@ -35,7 +40,7 @@ print(json.dumps({{"BackendState": "Running", "CurrentTailnet": {{"MagicDNSEnabl
 
 
 def free_port():
-    with contextlib.closing(kanvas.socket.socket()) as s:
+    with contextlib.closing(socket.socket()) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
@@ -47,11 +52,11 @@ class NameTests(unittest.TestCase):
                                 ("kanvas", ["Kanvas"]), ("KANVAS-F", ["kanvas-fork"]),
                                 ("ma", ["mapa", "mapa-viejo"]), ("apa", []), ("nothing", [])):
             with self.subTest(wanted=wanted):
-                self.assertEqual(kanvas.match_names(names, wanted), matches)
+                self.assertEqual(open_command.match_names(names, wanted), matches)
 
     def test_an_exact_name_wins_over_the_same_name_in_another_case(self):
-        self.assertEqual(kanvas.match_names(["Mapa", "mapa"], "mapa"), ["mapa"])
-        self.assertEqual(kanvas.match_names(["Mapa", "mapa"], "MAPA"), ["Mapa", "mapa"])
+        self.assertEqual(open_command.match_names(["Mapa", "mapa"], "mapa"), ["mapa"])
+        self.assertEqual(open_command.match_names(["Mapa", "mapa"], "MAPA"), ["Mapa", "mapa"])
 
 
 class OpenBoards(TempBoard):
@@ -63,7 +68,7 @@ class OpenBoards(TempBoard):
         self.mapa = self.project("mapa")
         self.old_map = self.project("mapa-viejo")
         self.home = self.folder("home")
-        if kanvas.find_board(self.home):
+        if board_files.find_board(self.home):
             self.skipTest("a kanvas.json above the temporary folder would be found")
         self.env = dict(WITHOUT_SCREEN, HOME=self.home, XDG_CONFIG_HOME=self.folder("config"),
                         KANVAS_STATE_DIR=self.folder("state"))
@@ -79,7 +84,7 @@ class OpenBoards(TempBoard):
         return path
 
     def serve(self, *paths):
-        server = kanvas.start_server(None, "127.0.0.1", 0, quiet=True)
+        server = board_server.start_server(None, "127.0.0.1", 0, quiet=True)
         for path in paths:
             server.add_board(path)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -99,7 +104,7 @@ class OpenTests(OpenBoards):
             with self.subTest(cwd=cwd):
                 _, out, _ = self.open_cli(port, cwd=cwd)
                 self.assertEqual(out.replace("\r\n", "\n"), "mapa\n" + link)
-        with kanvas.LOCAL.open(f"http://127.0.0.1:{port}/mapa/api/board", timeout=5) as r:
+        with running_server.LOCAL.open(f"http://127.0.0.1:{port}/mapa/api/board", timeout=5) as r:
             self.assertEqual(json.load(r)["title"], "Test")
         self.assertEqual(sorted(server.boards), ["mapa", "mapa-viejo"])
 
@@ -182,7 +187,7 @@ class StoppedServiceTests(OpenBoards):
         self.assertNotIn("Tailscale", out)
         with open(self.log) as f:
             self.assertEqual(f.read(), "--user start kanvas.service\n")
-        with kanvas.LOCAL.open(f"http://127.0.0.1:{self.port}/mapa/api/board", timeout=5) as r:
+        with running_server.LOCAL.open(f"http://127.0.0.1:{self.port}/mapa/api/board", timeout=5) as r:
             self.assertEqual(r.status, 200)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs a second loopback address")
@@ -212,32 +217,32 @@ class ServiceStartTests(unittest.TestCase):
                                      ("posix", "darwin", ["launchctl", "kickstart", "gui/7/kanvas"]),
                                      ("posix", "linux", ["systemctl", "--user", "start", "kanvas.service"])):
             with self.subTest(platform=platform), \
-                    mock.patch.object(kanvas, "run_quiet", return_value=(0, "")) as run, \
-                    mock.patch.object(kanvas, "service_paths", return_value="kanvas.plist"), \
-                    mock.patch.object(kanvas.os, "getuid", create=True, return_value=7), \
-                    mock.patch.object(kanvas.sys, "platform", platform), mock.patch.object(kanvas.os, "name", name):
-                kanvas.start_service()
+                    mock.patch.object(login_service, "run_quiet", return_value=(0, "")) as run, \
+                    mock.patch.object(login_service, "service_paths", return_value="kanvas.plist"), \
+                    mock.patch.object(os, "getuid", create=True, return_value=7), \
+                    mock.patch.object(sys, "platform", platform), mock.patch.object(os, "name", name):
+                login_service.start_service()
                 self.assertEqual(run.call_args, mock.call(last))
 
     def test_a_service_that_never_answers_names_the_status_command(self):
-        with mock.patch.object(kanvas, "find_running", return_value=None), \
-                mock.patch.object(kanvas, "service_installed", return_value=True), \
-                mock.patch.object(kanvas, "start_service"):
-            with self.assertRaisesRegex(kanvas.KanvasError, "has not answered; .* service status`"):
-                kanvas.kanvas_for_open(1, None, wait=0)
+        with mock.patch.object(running_server, "find_running", return_value=None), \
+                mock.patch.object(login_service, "service_installed", return_value=True), \
+                mock.patch.object(login_service, "start_service"):
+            with self.assertRaisesRegex(errors.KanvasError, "has not answered; .* service status`"):
+                open_command.kanvas_for_open(1, None, wait=0)
 
 
 class ScreenTests(OpenBoards):
     def open_here(self, port, env, platform):
         out = io.StringIO()
         os.chdir(os.path.dirname(self.mapa))
-        with mock.patch.dict(os.environ, env), mock.patch.object(kanvas.webbrowser, "open") as browser, \
+        with mock.patch.dict(os.environ, env), mock.patch.object(webbrowser, "open") as browser, \
                 mock.patch.object(sys, "stdout", out):
             for variable in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "SSH_TTY", "KANVAS_BOARD"):
                 if variable not in env:
                     os.environ.pop(variable, None)
-            with mock.patch.object(kanvas.sys, "platform", platform):
-                self.assertEqual(kanvas.main(["open", "--port", str(port)]), 0)
+            with mock.patch.object(sys, "platform", platform):
+                self.assertEqual(cli.main(["open", "--port", str(port)]), 0)
         return out.getvalue(), browser.mock_calls
 
     @unittest.skipIf(os.name == "nt", "Windows has a screen unless the session is over SSH")

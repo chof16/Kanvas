@@ -8,7 +8,8 @@ from unittest import mock
 from urllib.parse import urlencode
 
 import test_kanvas
-from test_kanvas import TempBoard, kanvas, write_board
+from test_kanvas import TempBoard, write_board
+from kanvas_board import board_files, board_server, git_changes, orca_activity
 
 request = test_kanvas.ServerTests.request
 
@@ -40,13 +41,13 @@ class RepositoryBoard(TempBoard):
         self.path = os.path.join(self.repo, "kanvas.json")
         write_board(self.path, self.initial_board())
         self.write(os.path.join(".git", "info", "exclude"), "kanvas.json\n", self.repo)
-        orca = mock.patch.object(kanvas.OrcaReader, "read", self.orca_read)
+        orca = mock.patch.object(orca_activity.OrcaReader, "read", self.orca_read)
         orca.start()
         self.addCleanup(orca.stop)
         self.orca_rows = []
-        self.server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        self.server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         self.port = self.server.server_address[1]
-        self.name = kanvas.board_name(self.path)
+        self.name = board_files.board_name(self.path)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -238,10 +239,10 @@ class ChangeListTests(RepositoryBoard):
 
     def test_changes_are_listed_without_orca(self):
         def missing(reader):
-            raise kanvas.ActivityError("orca is not installed or not on the PATH")
+            raise orca_activity.ActivityError("orca is not installed or not on the PATH")
 
         self.write("loose.txt", "y\n")
-        with mock.patch.object(kanvas.OrcaReader, "read", missing):
+        with mock.patch.object(orca_activity.OrcaReader, "read", missing):
             self.assertIn("loose.txt", self.files())
 
     def test_reading_writes_no_object_into_the_repository(self):
@@ -279,7 +280,7 @@ class ChangeListTests(RepositoryBoard):
     def test_long_change_lists_are_cut_and_counted_whole(self):
         for n in range(5):
             self.write(f"f{n}.txt", "x\n")
-        with mock.patch.object(kanvas, "CHANGE_LIMIT", 3):
+        with mock.patch.object(git_changes, "CHANGE_LIMIT", 3):
             tree = self.only_worktree()
         self.assertEqual((len(tree["files"]), tree["total"], tree["added"]), (3, 5, 5))
 
@@ -292,15 +293,15 @@ class DiffTests(RepositoryBoard):
         self.assertIn("-line 2\n+<b>new</b>\n", out["diff"])
 
     def test_a_diff_over_200_kb_is_cut_and_says_so(self):
-        self.assertEqual(kanvas.DIFF_LIMIT, 200 * 1024)
+        self.assertEqual(git_changes.DIFF_LIMIT, 200 * 1024)
         self.write("big.txt", "0123456789 abcdefghij\n" * 30000)
         status, out = self.diff("big.txt")
         self.assertEqual((status, out["cut"]), (200, True))
-        self.assertLessEqual(len(out["diff"].encode("utf-8")), kanvas.DIFF_LIMIT)
+        self.assertLessEqual(len(out["diff"].encode("utf-8")), git_changes.DIFF_LIMIT)
         self.assertTrue(out["diff"].endswith("abcdefghij\n"))
         self.write("one-line.txt", "x" * 500000)
         out = self.diff("one-line.txt")[1]
-        self.assertEqual((len(out["diff"]), out["cut"]), (kanvas.DIFF_LIMIT, True))
+        self.assertEqual((len(out["diff"]), out["cut"]), (git_changes.DIFF_LIMIT, True))
 
     def test_a_binary_file_is_marked_and_has_no_diff(self):
         self.write("image.bin", b"\x00\x01\x02" * 100)

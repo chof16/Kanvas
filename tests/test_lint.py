@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import ast
+import glob
 import io
 import os
 import re
@@ -8,8 +10,10 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
-COMMENT_FREE = ("kanvas_flow.py", "tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py",
-                "tests/test_lint.py")
+COMMENT_FREE_TESTS = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
+                      "tests/test_modules.py")
+PACKAGES = ("kanvas_board", "kanvas_dispatch")
+MODULE_LINES = 800
 DOCUMENTATION = (".md", ".rst", ".txt")
 BOARD_FILE = "kanvas.json"
 PAGE = "kanvas.html"
@@ -44,6 +48,54 @@ def comments(source):
 
 def inline_ranges(source):
     return [number for number, line in enumerate(source.splitlines(), 1) if INLINE_RANGE.search(line)]
+
+
+def package_modules(packages=PACKAGES):
+    return sorted(f"{package}/{os.path.basename(path)}"
+                  for package in packages for path in glob.glob(os.path.join(ROOT, package, "*.py")))
+
+
+def dispatcher_files():
+    return ["kanvas_flow.py"] + package_modules(("kanvas_dispatch",))
+
+
+def found_comments(names, source_of):
+    return [f"{name}:{number}: {comment}" for name in names for number, comment in comments(source_of(name))]
+
+
+def found_ranges(names, source_of):
+    return [f"{name}:{number}" for name in names for number in inline_ranges(source_of(name))]
+
+
+def long_modules(names, source_of):
+    return [name for name in names if len(source_of(name).splitlines()) > MODULE_LINES]
+
+
+def exception_classes(sources):
+    classes = {(name, node.name): [base.id for base in node.bases if isinstance(base, ast.Name)]
+               for name, source in sources.items() for node in ast.parse(source).body
+               if isinstance(node, ast.ClassDef)}
+    known = {"Exception"}
+    while True:
+        found = {cls for (_, cls), bases in classes.items() if known.intersection(bases)} - known
+        if not found:
+            return {f"{name[:-3].replace('/', '.')}.{cls}" for name, cls in classes if cls in known}
+        known |= found
+
+
+def names_imported_from_siblings(source, modules, exceptions):
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            found.append((node.lineno, "." * node.level + (node.module or "")))
+        elif node.module.split(".")[0] in PACKAGES:
+            for alias in node.names:
+                target = f"{node.module}.{alias.name}"
+                if target not in modules and target not in exceptions:
+                    found.append((node.lineno, target))
+    return found
 
 
 def repository_files():
@@ -97,6 +149,31 @@ class LintCheckTests(unittest.TestCase):
             self.assertEqual(inline_ranges(source), [], source)
 
 
+    def test_a_module_that_is_too_long_is_caught(self):
+        sources = {"short.py": "x = 1\n" * MODULE_LINES, "long.py": "x = 1\n" * (MODULE_LINES + 1)}
+        self.assertEqual(long_modules(sources, sources.get), ["long.py"])
+
+    def test_a_name_imported_from_a_sibling_is_caught(self):
+        sources = {"kanvas_board/errors.py": "class KanvasError(Exception):\n    pass\n",
+                   "kanvas_board/text_files.py": "class Refused(KanvasError):\n    pass\ndef read():\n    pass\n"}
+        exceptions = exception_classes(sources)
+        modules = {"kanvas_board.errors", "kanvas_board.text_files"}
+        allowed = ("from kanvas_board import errors, text_files\nfrom kanvas_board.errors import KanvasError\n"
+                   "from kanvas_board.text_files import Refused\nfrom os import path\n")
+        self.assertEqual(names_imported_from_siblings(allowed, modules, exceptions), [])
+        for bad in ("from kanvas_board.text_files import read", "from kanvas_board import read",
+                    "from . import text_files", "from kanvas_board.text_files import *"):
+            self.assertEqual([line for line, _ in names_imported_from_siblings(bad, modules, exceptions)], [1], bad)
+
+    def test_the_dispatcher_rules_cover_every_dispatcher_module(self):
+        names = dispatcher_files()
+        for name in ("kanvas_flow.py", "kanvas_dispatch/dispatcher.py", "kanvas_dispatch/pull_requests.py"):
+            self.assertIn(name, names)
+            bad = {name: f'x = f"{{a}}..{{b}}"  {"#"} why\n'}
+            self.assertEqual(len(found_comments(names, lambda n: bad.get(n, ""))), 1)
+            self.assertEqual(found_ranges(names, lambda n: bad.get(n, "")), [f"{name}:1"])
+
+
 class RepositoryLintTests(unittest.TestCase):
     def test_no_code_or_workflow_weakens_the_browser(self):
         names = code_files()
@@ -120,12 +197,23 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertEqual(found, [], "call shownCard(id): it knows which views have cards")
 
     def test_the_dispatcher_files_have_no_comments(self):
-        found = [f"{name}:{number}: {comment}" for name in COMMENT_FREE for number, comment in comments(read(name))]
+        found = found_comments(dispatcher_files() + list(COMMENT_FREE_TESTS), read)
         self.assertEqual(found, [], "name things so the code explains itself")
 
     def test_the_dispatcher_builds_no_git_range_inline(self):
-        found = [f"kanvas_flow.py:{number}" for number in inline_ranges(read("kanvas_flow.py"))]
+        found = found_ranges(dispatcher_files(), read)
         self.assertEqual(found, [], "use revision_range, which refuses an empty end: git reads it as HEAD")
+
+    def test_no_module_is_too_long(self):
+        self.assertEqual(long_modules(package_modules(), read), [], f"split modules over {MODULE_LINES} lines")
+
+    def test_modules_import_their_siblings_as_modules(self):
+        sources = {name: read(name) for name in package_modules()}
+        modules = {name[:-3].replace("/", ".") for name in sources}
+        exceptions = exception_classes(sources)
+        found = [f"{name}:{number}: {target}" for name, source in sources.items()
+                 for number, target in names_imported_from_siblings(source, modules, exceptions)]
+        self.assertEqual(found, [], "import the module: a test's patch does not reach a name imported from it")
 
 
 if __name__ == "__main__":
