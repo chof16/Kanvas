@@ -115,9 +115,8 @@ def load_config(path=None):
 def names_a_worktree(value):
     if not isinstance(value, str):
         return False
-    prefix = next((p for p in PARENT_SELECTORS if value.startswith(p)), None)
-    if prefix:
-        return len(value) > len(prefix)
+    if value.startswith(PARENT_SELECTORS):
+        return value.partition(":")[2] != ""
     return value == "none" or os.path.isabs(os.path.expanduser(value))
 
 

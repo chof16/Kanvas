@@ -81,8 +81,7 @@ def answer(args):
         record(f"worktree {branch}")
         with state() as data:
             data.setdefault("worktrees", {})[path] = {"displayName": option(args, "--name"),
-                                                      "parent": option(args, "--parent-worktree") or None,
-                                                      "args": args}
+                                                      "parent": option(args, "--parent-worktree")}
         return {"worktree": {"path": path, "branch": branch}}, None
     if command == "worktree show":
         with state() as data:
