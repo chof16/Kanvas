@@ -70,6 +70,9 @@ class AgentEventTests(unittest.TestCase):
     def test_an_agent_that_vanishes_while_working_disappeared_and_one_that_was_done_did_not(self):
         self.see(agent("p1"), agent("p2", "done"))
         self.assertEqual(self.see(), [("disappeared", "claude")])
+        self.see(agent("p1"))
+        self.assertEqual(self.see(agent("p1", "done")), [("finished", "claude")])
+        self.assertEqual(self.see(), [])
 
     def test_a_subagent_leaves_as_finished_and_disappears_only_with_its_working_parent(self):
         self.see(agent("p1", subagents=[sub("s1")]))
