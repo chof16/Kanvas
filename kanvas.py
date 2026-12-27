@@ -2864,15 +2864,6 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._image(path, f"{FILES_DIR}/{rest[1]}")
         return self._error(404, "Not found")
 
-    def _events(self, board):
-        try:
-            after = int(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
-        except ValueError:
-            after = 0
-        recorder = self.server.main.recorder
-        info = recorder.log(board).after(after) if recorder else {"last": 0, "events": []}
-        self._send(200, json.dumps(info).encode("utf-8"))
-
     def _image(self, board, ref):
         """An image of the board. Its name is a hash of its bytes, so it never changes and browsers keep it."""
         data = read_image(board, ref)
@@ -2912,6 +2903,15 @@ class BoardHandler(BaseHTTPRequestHandler):
         `manage` says whether this request may open or close Kanvas to phones."""
         urls = [f"{base}{quote(name)}/" for base in self.server.main.phone]
         info = {"urls": urls, "qr": qr_svg(urls[0]) if urls else None, "manage": self._may_manage()}
+        self._send(200, json.dumps(info).encode("utf-8"))
+
+    def _events(self, board):
+        try:
+            after = int(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
+        except ValueError:
+            after = 0
+        recorder = self.server.main.recorder
+        info = recorder.log(board).after(after) if recorder else {"last": 0, "events": []}
         self._send(200, json.dumps(info).encode("utf-8"))
 
     def do_POST(self):
