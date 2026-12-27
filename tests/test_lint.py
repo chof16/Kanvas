@@ -15,7 +15,8 @@ import build_page
 
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
 COMMENT_FREE = ("kanvas_flow.py", "tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py",
-                "tests/test_lint.py", "build_page.py", "tests/test_page.py")
+                "tests/test_lint.py", "build_page.py", "tests/test_page.py",
+                "run_tests.py")
 DOCUMENTATION = (".md", ".rst", ".txt")
 BOARD_FILE = "kanvas.json"
 PAGE = "kanvas.html"

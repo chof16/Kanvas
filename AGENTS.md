@@ -14,11 +14,12 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
-| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files and the page build, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), and a `kanvas.html` that matches its sources, each at most 800 lines, each script parsing on its own |
+| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, the page build and the test runner, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), and a `kanvas.html` that matches its sources, each at most 800 lines, each script parsing on its own |
 | `tests/test_page.py` | Tests for `build_page.py`, on a copy of the sources |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |
+| `run_tests.py` | Runs the suite several test classes at a time, each in a process of its own with temporary state folders. Python 3.8+, standard library only |
 | `tests/test_memory.py`, `tests/test_memory_browser.py`, `tests/fake_engram.py` | Tests of the Memory view and of the server's read-only Engram proxy, against a stand-in daemon |
 | `tests/test_worktree.py` | Which board a git worktree, submodule or bare repository finds |
 | `tests/test_open.py` | Tests for `kanvas open`, with a stand-in `systemctl` and `tailscale`; they start no real service |
@@ -37,7 +38,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 - **Done is not merged.** YOLO marks tasks done without review, so the dispatcher never starts a dependent task because its dependency is done.
 - **The dispatcher stays harness-neutral.** Agents report only through the Kanvas CLI, git and a result file, and are started through the `Runner` interface. No step may need a memory or cloud service.
 - **Never turn the browser's sandbox or web security off**, in code, tests or workflows.
-- **No comments** in `kanvas_flow.py`, in `build_page.py`, or in `test_flow.py`, `stub_orca.py`, `stub_gh.py`, `test_lint.py` and `test_page.py` under `tests/`; only shebangs, license headers and lint directives.
+- **No comments** in `kanvas_flow.py`, `build_page.py` and `run_tests.py`, or in `test_flow.py`, `stub_orca.py`, `stub_gh.py`, `test_lint.py` and `test_page.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
 - **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
 - **Writes are safe.** Every CLI write goes through `mutate()`: lock, load, change, atomic replace. Failed commands leave the file untouched. Browser saves are compare-and-swap through the server (`If-Match`, 409 with the current board, the change is replayed).
@@ -46,8 +47,11 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 ## Testing
 
 ```bash
-python -m unittest discover -s tests -v
+python run_tests.py                       # test classes in parallel, several times faster
+python -m unittest discover -s tests -v   # one test at a time, as CI does
 ```
+
+A test must pass with others running beside it: it uses its own temporary folders and a free port. A test class that looks for a running Kanvas on ports where it started none, as `kanvas open` does, is listed in `SEARCHES_NEIGHBOUR_PORTS` in `run_tests.py`, which runs it alone.
 
 `tests/test_browser.py` runs `kanvas.html` in headless Chrome against `kanvas.py serve` and checks loading, the task panel, saving notes, failed saves and live updates from the CLI. It runs Chrome with its sandbox on; never turn the sandbox off. It skips where it finds no Chrome or Chromium; `KANVAS_TEST_CHROME` names the browser to use, and the Linux CI jobs set it so the test runs there.
 
