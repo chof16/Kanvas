@@ -67,6 +67,7 @@ FILES_DIR = "kanvas-files"
 MAX_IMAGE = 10 * 1024 * 1024
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
 FILE_REF_RE = re.compile(re.escape(FILES_DIR) + r"/([0-9a-f]{16})\.(png|jpg|gif|webp)\b")
+BARE_REPOSITORY_RE = re.compile(r"^\s*bare\s*=\s*true\s*$", re.IGNORECASE | re.MULTILINE)
 
 
 class KanvasError(Exception):
@@ -79,16 +80,58 @@ class KanvasError(Exception):
 
 
 def find_board(start=None):
-    """Return the nearest kanvas.json in `start` or any parent directory."""
+    """Return the nearest kanvas.json in `start` or any parent directory.
+
+    In a linked git worktree, the main checkout's board at the same folder comes before the worktree's own.
+    """
+    folders = list(folder_and_parents(start))
+    twins = main_checkout_twins(folders)
+    for d in folders:
+        for folder in (twins.get(d), d):
+            if folder and os.path.isfile(os.path.join(folder, BOARD_FILE)):
+                return os.path.join(folder, BOARD_FILE)
+    return None
+
+
+def folder_and_parents(start=None):
     d = os.path.abspath(start or os.getcwd())
     while True:
-        candidate = os.path.join(d, BOARD_FILE)
-        if os.path.isfile(candidate):
-            return candidate
+        yield d
         parent = os.path.dirname(d)
         if parent == d:
-            return None
+            return
         d = parent
+
+
+def main_checkout_twins(folders):
+    """Map each folder inside the nearest linked worktree to the same folder in the main checkout."""
+    for i, root in enumerate(folders):
+        main = main_checkout(root)
+        if main:
+            return {d: os.path.normpath(os.path.join(main, os.path.relpath(d, root))) for d in folders[: i + 1]}
+    return {}
+
+
+def main_checkout(folder):
+    """Return the main checkout if `folder` is the top of a linked git worktree, else None."""
+    link = read_git_file(os.path.join(folder, ".git"))
+    if not link.startswith("gitdir:"):
+        return None
+    git_dir = os.path.join(folder, link[len("gitdir:") :].strip())
+    common = read_git_file(os.path.join(git_dir, "commondir"))
+    if not common:
+        return None
+    common = os.path.normpath(os.path.join(git_dir, common))
+    if os.path.basename(common) != ".git" or BARE_REPOSITORY_RE.search(read_git_file(os.path.join(common, "config"))):
+        return None
+    return os.path.dirname(common)
+
+
+def read_git_file(path):
+    try:
+        return read_text_file(path).strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def new_board(title=""):
