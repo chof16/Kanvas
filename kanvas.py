@@ -2094,8 +2094,12 @@ def board_name(path):
     return re.sub(r"[^\w.-]+", "-", folder).strip("-.") or "board"
 
 
+def path_key(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
 def same_file(a, b):
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    return path_key(a) == path_key(b)
 
 
 def page(title, body):
@@ -2180,20 +2184,19 @@ class OrcaReader:
         self.lock = threading.Lock()
         self.read_at = None
         self.answer = None
+        self.reason = None
 
     def read(self):
         with self.lock:
             if self.read_at is None or time.monotonic() - self.read_at >= ORCA_MAX_AGE:
                 try:
-                    self.answer = (*orca_worktrees(), None)
+                    self.answer, self.reason = orca_worktrees(), None
                 except ActivityError as e:
-                    self.answer = (None, None, str(e))
+                    self.reason = str(e)
                 self.read_at = time.monotonic()
+            if self.reason is not None:
+                raise ActivityError(self.reason)
             return self.answer
-
-
-def path_key(path):
-    return os.path.normcase(os.path.realpath(path))
 
 
 def repository_worktrees(folder):
@@ -2226,14 +2229,11 @@ def worktree_activity(row, task_ids):
 
 
 def board_activity(board, reader):
-    rows, truncated, reason = reader.read()
-    if reason is None:
-        try:
-            own = repository_worktrees(os.path.dirname(os.path.abspath(board)))
-        except ActivityError as e:
-            reason = str(e)
-    if reason is not None:
-        return {"available": False, "reason": reason}
+    try:
+        rows, truncated = reader.read()
+        own = repository_worktrees(os.path.dirname(os.path.abspath(board)))
+    except ActivityError as e:
+        return {"available": False, "reason": str(e)}
     try:
         task_ids = [t["id"] for t in load_board(board)["tasks"]]
     except (KanvasError, OSError):
