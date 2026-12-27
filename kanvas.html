@@ -409,6 +409,23 @@ button.say { padding: 1px 6px; gap: 5px; font: 600 12px var(--mono); vertical-al
 .section-head .lane-bar { width: 36px; }
 .section-head button { margin-left: auto; padding: 2px 7px; font-size: 12px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--muted); }
 .section-head button:hover { color: var(--text); }
+.changes { min-width: 0; }
+.chg-tree { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chg-tree + .chg-tree { margin-top: 8px; }
+.chg-note, .chg-note a { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.chg-note code { font: 12px var(--mono); }
+.chg-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.chg-file { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; }
+button.chg-file { white-space: normal; text-align: left; }
+.chg-path { flex: 1; min-width: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+.chg-kind { color: var(--muted); }
+.chg-add { color: var(--done-fill); }
+.chg-del { color: var(--danger); }
+.chg-diff { margin: 2px 0 6px; padding: 6px 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
+.chg-diff span { display: block; min-height: 1.5em; padding: 0 8px; }
+.chg-diff .add { background: color-mix(in srgb, var(--done) 16%, transparent); }
+.chg-diff .del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.chg-diff .hunk { color: var(--muted); }
 button.add-line { align-self: flex-start; padding: 3px 8px 3px 6px; margin-left: -6px; color: var(--faint); }
 button.add-line:hover { color: var(--text); }
 .rel { display: flex; flex-direction: column; }
@@ -745,7 +762,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
   header.top .icon-btn, #hide-done, #inbox, #new-task, #display { min-width: 40px; justify-content: center; }
   header.top .track { padding: 0; }
   header.top .track > button { height: 40px; min-width: 40px; justify-content: center; }
-  :is(.p-head, .now-actions, .now-yolo, .now-hint, .row-end, .section-head, .dlg-actions, .col-head, .pick-bar, .multi-bar, .welcome-card, .banner, .group-row, .group-new) button, button.add-line, .dlg button.pick-graph, .dlg .field :is(input, select) { min-height: 40px; }
+  button.chg-file, :is(.p-head, .now-actions, .now-yolo, .now-hint, .row-end, .section-head, .dlg-actions, .col-head, .pick-bar, .multi-bar, .welcome-card, .banner, .group-row, .group-new) button, button.add-line, .dlg button.pick-graph, .dlg .field :is(input, select) { min-height: 40px; }
   .col-head { height: 52px; }
   .p-head .icon-btn, .p-back, .group-row .btns button { min-width: 40px; justify-content: center; }
   .p-head > :is(.badge, .gpick) { min-height: 40px; }
@@ -4249,6 +4266,7 @@ function fillPanel(panel, t) {
           t.deps.length ? [h("div", { class: "rel-label" }, "Blocked by"), t.deps.map((d) => depRow(d, () => unlink(t.id, d)))] : null,
           kids.length ? [h("div", { class: "rel-label" }, "Blocks"), kids.map((k) => depRow(k.id))] : null)
           : h("div", { class: "empty-line" }, "None yet.")),
+      changesSection(t),
       h("section", { class: "p-sec" },
         h("div", { class: "section-head" }, top && top === last && earlier.length ? "Earlier notes" : "Notes", earlier.length ? h("span", { class: "count" }, earlier.length) : null),
         earlier.length ? h("div", { class: "notes" }, earlier.map((n) => noteEl(t, n, ro)))
@@ -6388,6 +6406,151 @@ function unsaved() {
   return [...document.querySelectorAll("dialog :is(textarea, input[name]:not([type=checkbox]))")].some(filled);
 }
 
+const CHANGES_MS = 2000;
+const changes = { task: null, el: null, data: null, error: "", open: new Map(), busy: null, shown: "" };
+
+function changesSection(t) {
+  if (store.kind !== "server") return null;
+  if (changes.task !== t.id) {
+    Object.assign(changes, { task: t.id, el: h("section", { class: "p-sec changes" }), data: null, error: "", open: new Map(), shown: "" });
+    drawChanges();
+    refreshChanges();
+  }
+  return changes.el;
+}
+
+async function readChanges(kind, query) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 30000);
+  try {
+    const r = await fetch(`api/${kind}?${new URLSearchParams(query)}`, { cache: "no-store", signal: stop.signal });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || `server answered ${r.status}`);
+    return body;
+  } catch (e) {
+    throw e.name === "AbortError" || e instanceof TypeError ? new Error("Kanvas cannot be reached") : e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readDiff(open, key) {
+  const { task, worktree, path } = open.get(key);
+  let answer;
+  try { answer = await readChanges("diff", { task, worktree, path }); }
+  catch (e) { answer = { error: e.message }; }
+  if (open.has(key)) open.set(key, { task, worktree, path, answer });
+}
+
+async function refreshChanges() {
+  const task = changes.task, open = changes.open;
+  if (changes.busy === open) return;
+  changes.busy = open;
+  try {
+    const data = await readChanges("changes", { task });
+    if (!data.available) throw new Error(data.reason);
+    const stays = (key) => data.worktrees.some((w) => key.startsWith(`${w.id}/`) && (w.error || w.files.some((f) => diffKey(w, f) === key)));
+    for (const key of open.keys()) if (!stays(key)) open.delete(key);
+    await Promise.all([...open.keys()].map((key) => readDiff(open, key)));
+    if (changes.open === open) Object.assign(changes, { data, error: "" });
+  } catch (e) {
+    if (changes.open === open) changes.error = e.message;
+  }
+  if (changes.busy === open) changes.busy = null;
+  if (changes.open === open) drawChanges();
+}
+
+async function pollChanges() {
+  const shown = ui.selected && changes.task === ui.selected && !$("#panel").hidden;
+  if (shown && !lost && document.visibilityState === "visible") await refreshChanges();
+  setTimeout(pollChanges, CHANGES_MS);
+}
+
+const diffKey = (w, f) => `${w.id}/${f.path}`;
+
+async function toggleDiff(w, f) {
+  const open = changes.open, key = diffKey(w, f);
+  if (open.has(key)) { open.delete(key); drawChanges(); return; }
+  open.set(key, { task: changes.task, worktree: w.id, path: f.path, answer: null });
+  drawChanges();
+  await readDiff(open, key);
+  if (changes.open === open) drawChanges();
+}
+
+function lineCounts(added, removed) {
+  return [h("span", { class: "chg-add" }, `+${added}`), " ", h("span", { class: "chg-del" }, `−${removed}`)];
+}
+
+function drawChanges() {
+  const { el, data, error, open } = changes;
+  const shown = JSON.stringify([data, error, [...open]]);
+  if (shown === changes.shown) return;
+  changes.shown = shown;
+  const focused = el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const trees = data?.worktrees, listed = (trees || []).filter((w) => w.files);
+  const sum = (field) => listed.reduce((n, w) => n + w[field], 0);
+  el.replaceChildren(...[
+    h("div", { class: "section-head" }, "Changes"),
+    listed.length ? h("div", { class: "chg-note chg-total" }, plural(sum("total"), "file"), " changed, ", lineCounts(sum("added"), sum("removed"))) : null,
+    error ? h("div", { class: "empty-line", role: "alert" }, `Cannot read the changes: ${error}`) : null,
+    trees ? trees.map(worktreeChanges) : error ? null : h("div", { class: "empty-line" }, "Reading the worktree…"),
+    trees && !trees.length ? h("div", { class: "empty-line" }, "Nothing to show: no worktree belongs to this task.") : null,
+  ].flat().filter(Boolean));
+  if (focused) [...el.querySelectorAll("[data-key]")].find((x) => x.dataset.key === focused)?.focus({ preventScroll: true });
+}
+
+function worktreeChanges(w) {
+  const base = w.base ? [" compared with ", h("code", {}, w.base), w.base_from === "task" ? ", where the task started" : ", the default branch"]
+    : w.files ? ": no base branch found, so only uncommitted changes are listed" : null;
+  return h("div", { class: "chg-tree" },
+    h("div", { class: "chg-note" }, h("code", {}, w.branch || w.name), base),
+    pullRequest(w.pr),
+    w.error ? h("div", { class: "empty-line", role: "alert" }, `Cannot read this worktree: ${w.error}`)
+      : w.files.length ? h("ul", { class: "chg-files" }, w.files.map((f) => changedFile(w, f)))
+      : h("div", { class: "empty-line" }, "No changes yet."),
+    w.files && w.total > w.files.length ? h("div", { class: "chg-note" }, `${plural(w.total - w.files.length, "more file")} not listed.`) : null);
+}
+
+function pullRequest(pr) {
+  if (!pr) return null;
+  const name = `Pull request #${pr.number}`;
+  const link = /^https?:\/\//.test(pr.url || "") ? h("a", { href: pr.url, target: "_blank", rel: "noopener noreferrer" }, name) : name;
+  const c = pr.checksSummary;
+  const counts = c?.total ? [["passed", "passed"], ["failed", "failed"], ["pending", "running"], ["cancelled", "cancelled"], ["neutral", "neutral"]]
+    .filter(([field]) => c[field]).map(([field, word]) => `${c[field]} ${word}`).join(", ") : "";
+  const checks = counts || (pr.checksStatus && pr.checksStatus !== "none" ? pr.checksStatus : "");
+  return h("div", { class: "chg-note chg-pr" }, link, pr.title ? `: ${pr.title}` : "", pr.state ? `. ${pr.state[0].toUpperCase()}${pr.state.slice(1)}` : "",
+    checks ? `. Checks: ${checks}.` : ".");
+}
+
+function changedFile(w, f) {
+  const key = diffKey(w, f), entry = changes.open.get(key);
+  const why = f.outside ? "link out of the worktree" : f.binary ? "binary" : "";
+  const parts = [
+    h("span", { class: "chg-path" }, f.old_path ? `${f.old_path} → ${f.path}` : f.path),
+    f.status === "modified" ? null : h("span", { class: "chg-kind" }, f.status),
+    why ? h("span", { class: "chg-kind" }, why) : h("span", {}, lineCounts(f.added, f.removed)),
+  ];
+  return h("li", {},
+    why ? h("div", { class: "chg-file" }, parts)
+      : h("button", { class: "chg-file", "data-key": key, "aria-expanded": String(!!entry), onclick: () => toggleDiff(w, f) }, parts),
+    entry && !why ? diffView(entry.answer) : null);
+}
+
+function diffView(answer) {
+  if (!answer) return h("div", { class: "empty-line" }, "Reading the diff…");
+  if (answer.error) return h("div", { class: "empty-line", role: "alert" }, `Cannot read the diff: ${answer.error}`);
+  if (answer.binary) return h("div", { class: "empty-line" }, "Binary file: no diff.");
+  let inHunk = false;
+  const lines = answer.diff.replace(/\n$/, "").split("\n").map((line) => {
+    const hunk = line.startsWith("@@");
+    inHunk ||= hunk;
+    const kind = hunk ? "hunk" : inHunk && line[0] === "+" ? "add" : inHunk && line[0] === "-" ? "del" : null;
+    return h("span", { class: kind }, line);
+  });
+  return h("div", {}, h("pre", { class: "chg-diff" }, lines),
+    answer.cut ? h("div", { class: "chg-note" }, "Cut at 200 KB: the rest of this diff is not shown.") : null);
+}
+
 async function boot() {
   setupChrome();
   // Browsers show their own message, and only to a page the human has interacted with.
@@ -6402,6 +6565,7 @@ async function boot() {
   if (!store) showWelcome();
   poll();
   pollActivity();
+  pollChanges();
   refreshBoards().then(watchOthers);
   setInterval(() => { if (document.visibilityState === "visible") refreshBoards(); }, 5000);
   addEventListener("focus", refreshBoards);}
