@@ -24,6 +24,7 @@ import socketserver
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -34,7 +35,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 VERSION = "0.5.0"
 FORMAT = 1
@@ -2093,8 +2094,12 @@ def board_name(path):
     return re.sub(r"[^\w.-]+", "-", folder).strip("-.") or "board"
 
 
+def path_key(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
 def same_file(a, b):
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    return path_key(a) == path_key(b)
 
 
 def page(title, body):
@@ -2126,6 +2131,119 @@ def state_file():
     return os.path.join(base, "boards.json")
 
 
+ORCA_ARGS = ("worktree", "ps", "--limit", "10000", "--json")
+ORCA_TIMEOUT = 5.0
+ORCA_MAX_AGE = 2.0
+WORKTREE_FIELDS = ("worktreeId", "branch", "displayName", "linkedPR", "parentWorktreeId", "childWorktreeIds")
+AGENT_FIELDS = ("paneKey", "parentPaneKey", "state", "stateStartedAt", "agentType", "taskTitle", "toolName",
+                "lastAssistantMessage")
+SUBAGENT_FIELDS = ("id", "state", "startedAt", "agentType")
+
+
+class ActivityError(Exception):
+    pass
+
+
+def command_output(name, args, timeout):
+    exe = shutil.which(name)
+    if not exe:
+        raise ActivityError(f"{name} is not installed or not on the PATH")
+    with tempfile.TemporaryFile() as out:
+        try:
+            proc = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ActivityError(f"{name} took more than {timeout:g} s")
+        except OSError as e:
+            raise ActivityError(f"{name} could not be run: {e.strerror}")
+        if proc.returncode:
+            raise ActivityError(f"{name} failed with exit code {proc.returncode}")
+        out.seek(0)
+        return out.read()
+
+
+def dict_items(value):
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def orca_worktrees():
+    output = command_output("orca", ORCA_ARGS, ORCA_TIMEOUT)
+    try:
+        result = json.loads(output.decode("utf-8"))["result"]
+        rows = result["worktrees"]
+        truncated = bool(result.get("truncated"))
+    except (ValueError, KeyError, TypeError):
+        rows = None
+    if not isinstance(rows, list):
+        raise ActivityError("orca did not answer with a list of worktrees")
+    return dict_items(rows), truncated
+
+
+class OrcaReader:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.read_at = None
+        self.answer = None
+        self.reason = None
+
+    def read(self):
+        with self.lock:
+            if self.read_at is None or time.monotonic() - self.read_at >= ORCA_MAX_AGE:
+                try:
+                    self.answer, self.reason = orca_worktrees(), None
+                except ActivityError as e:
+                    self.reason = str(e)
+                self.read_at = time.monotonic()
+            if self.reason is not None:
+                raise ActivityError(self.reason)
+            return self.answer
+
+
+def repository_worktrees(folder):
+    try:
+        output = command_output("git", ("-C", folder, "worktree", "list", "--porcelain"), ORCA_TIMEOUT)
+    except ActivityError as e:
+        raise ActivityError(f"Could not list the worktrees of the board's repository: {e}")
+    prefix = b"worktree "
+    return {path_key(os.fsdecode(line[len(prefix):])) for line in output.splitlines() if line.startswith(prefix)}
+
+
+def linked_tasks(task_ids, names):
+    names = [n for n in names if isinstance(n, str)]
+    return [tid for tid in task_ids
+            if any(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![A-Za-z0-9])", n) for n in names)]
+
+
+def agent_activity(agent):
+    out = {key: agent.get(key) for key in AGENT_FIELDS}
+    out["subagents"] = [{key: s.get(key) for key in SUBAGENT_FIELDS} for s in dict_items(agent.get("subagents"))]
+    out["children"] = [agent_activity(child) for child in dict_items(agent.get("children"))]
+    return out
+
+
+def worktree_activity(row, task_ids):
+    out = {key: row.get(key) for key in WORKTREE_FIELDS}
+    out["tasks"] = linked_tasks(task_ids, (row.get("branch"), row.get("displayName")))
+    out["agents"] = [agent_activity(agent) for agent in dict_items(row.get("agents"))]
+    return out
+
+
+def board_activity(board, reader):
+    try:
+        rows, truncated = reader.read()
+        own = repository_worktrees(os.path.dirname(os.path.abspath(board)))
+    except ActivityError as e:
+        return {"available": False, "reason": str(e)}
+    try:
+        task_ids = [t["id"] for t in load_board(board)["tasks"]]
+    except (KanvasError, OSError):
+        task_ids = []
+    worktrees = [worktree_activity(row, task_ids) for row in rows
+                 if row.get("hostId", "local") == "local"
+                 and isinstance(row.get("path"), str) and path_key(row["path"]) in own]
+    return {"available": True, "truncated": truncated, "worktrees": worktrees}
+
+
 class BoardServer(ThreadingHTTPServer):
     """Serves every open board, each at /<name>/."""
 
@@ -2139,6 +2257,7 @@ class BoardServer(ThreadingHTTPServer):
         file path, the open boards and whether phones may connect are kept there for the next start."""
         # TCPServer.__init__ calls server_close when the port is busy, before the rest is set up.
         self.phone_listener = None
+        self.recorder = None
         super().__init__(address, BoardHandler)
         self.hosts = hosts
         self.quiet = quiet
@@ -2148,6 +2267,7 @@ class BoardServer(ThreadingHTTPServer):
         self.phone = []  # base URLs of the Tailscale listener, by name and by address
         self.phone_lock = threading.Lock()
         self.boards = share.boards if share else {}  # name -> path, in the order the boards were opened
+        self.orca = share.orca if share else OrcaReader()
         # A closed URL must never point at another file: old tabs can still read and replay writes to it.
         self.board_names = share.board_names if share else {}  # name -> original canonical path, including closed boards
         self.boards_lock = share.boards_lock if share else threading.RLock()
@@ -2214,7 +2334,13 @@ class BoardServer(ThreadingHTTPServer):
             self.phone_listener.server_close()
             self.phone_listener = None
 
+    def record_events(self):
+        self.recorder = AgentRecorder(self)
+        self.recorder.thread.start()
+
     def server_close(self):
+        if self.recorder:
+            self.recorder.stop()
         self._stop_phone()
         super().server_close()
 
@@ -2351,6 +2477,246 @@ class BoardServer(ThreadingHTTPServer):
         return out
 
 
+RECORD_EVERY = 5.0
+RECORD_TICK = 0.5
+EVENTS_KEPT = 500
+LOST_AGENT_KEPT = 86400
+STUCK_STATES = ("blocked", "waiting")
+ROLE_NAME = re.compile(r"^(\S+) · ([A-Za-z]+)$")
+KNOWN_FIELDS = ("state", "sub", "parent", "parent_name", "name", "type", "where", "tasks", "title")
+EVENT_FIELDS = ("seq", "at", "kind", "state", "name", "type", "top", "parent_name", "where", "tasks", "title")
+
+
+def short_text(value):
+    return value[:200] if isinstance(value, str) else ""
+
+
+def worktree_label(worktree):
+    branch = short_text(worktree.get("branch")).replace("refs/heads/", "")
+    return short_text(worktree.get("displayName")) or branch or "worktree"
+
+
+def worktree_role(worktree):
+    match = ROLE_NAME.match(short_text(worktree.get("displayName")))
+    return match.group(2) if match and match.group(1) in worktree["tasks"] else None
+
+
+def listed_agents(worktrees):
+    queue = [(agent, i, None) for i, worktree in enumerate(worktrees) for agent in worktree["agents"]]
+    found = {}
+    for agent, i, above in queue:
+        pane = str(agent.get("paneKey") or f"{worktrees[i].get('worktreeId') or i}:{len(found)}")
+        if pane not in found:
+            parent = agent.get("parentPaneKey") or above
+            found[pane] = (agent, i, str(parent) if parent else None)
+        queue.extend((child, i, pane) for child in agent["children"])
+    return found
+
+
+def inherited_tasks(worktrees, agents):
+    by_id = {w["worktreeId"]: i for i, w in enumerate(worktrees) if w.get("worktreeId")}
+    above = {}
+    for i, worktree in enumerate(worktrees):
+        parent = by_id.get(worktree.get("parentWorktreeId"))
+        if parent is None or parent == i:
+            bosses = [agents[boss][1] for _, (_, at, boss) in sorted(agents.items()) if at == i and boss in agents]
+            parent = next((b for b in bosses if b != i), None)
+        above[i] = parent
+
+    def tasks_of(i):
+        seen = set()
+        while i is not None and i not in seen:
+            if worktrees[i]["tasks"]:
+                return worktrees[i]["tasks"]
+            seen.add(i)
+            i = above[i]
+        return []
+    return [tasks_of(i) for i in range(len(worktrees))]
+
+
+def agent_entries(worktrees):
+    agents = listed_agents(worktrees)
+    tasks = inherited_tasks(worktrees, agents)
+    names = {}
+    for pane, (agent, i, parent) in agents.items():
+        outside = parent not in agents or agents[parent][1] != i
+        role = worktree_role(worktrees[i]) if outside else None
+        names[pane] = " · ".join(filter(None, (role, short_text(agent.get("agentType")) or "agent")))
+    entries = {}
+    for pane, (agent, i, parent) in agents.items():
+        parent = parent if parent in agents and parent != pane else None
+        shared = {"where": worktree_label(worktrees[i]), "tasks": tasks[i], "title": short_text(agent.get("taskTitle"))}
+        entries[pane] = dict(shared, state=short_text(agent.get("state")), sub=False, parent=parent,
+                             parent_name=names.get(parent), name=names[pane],
+                             type=short_text(agent.get("agentType")) or "agent")
+        for n, sub in enumerate(agent["subagents"]):
+            kind = short_text(sub.get("agentType")) or "agent"
+            entries[f"{pane}/{sub.get('id') or n}"] = dict(
+                shared, state=short_text(sub.get("state")), sub=True, parent=pane, parent_name=names[pane],
+                name=f"{kind} subagent", type=kind)
+    return entries
+
+
+def appearance_changes(entry):
+    if entry["state"] == "done":
+        return []
+    first = "child" if entry["parent"] else "started"
+    return [first, "blocked"] if entry["state"] in STUCK_STATES else [first]
+
+
+def state_changes(was, state):
+    if state in STUCK_STATES:
+        return [] if was in STUCK_STATES else ["blocked"]
+    if state == "working":
+        return ["resumed"] if was in STUCK_STATES else ["started"] if was == "done" else []
+    return ["finished"] if state == "done" and was != "done" else []
+
+
+def departure_change(entry, current, known):
+    if entry["state"] == "done":
+        return None
+    if entry["sub"]:
+        parent = known.get(entry["parent"])
+        if entry["parent"] in current or entry["state"] == "idle" or (parent and parent["state"] == "done"):
+            return "finished"
+    return "disappeared"
+
+
+def compare_agents(known, current, trusted, now):
+    changes, merged = [], {}
+    for key, entry in current.items():
+        before = known.get(key)
+        if before and not entry["parent"] and before["parent"]:
+            entry = dict(entry, parent=before["parent"], parent_name=before["parent_name"])
+        never_ran = not before or "never_ran" in before
+        kinds = appearance_changes(entry) if never_ran else state_changes(before["state"], entry["state"])
+        changes.extend((kind, entry) for kind in kinds)
+        merged[key] = {field: entry[field] for field in KNOWN_FIELDS}
+        if never_ran and entry["state"] == "done":
+            merged[key]["never_ran"] = True
+    for key, entry in known.items():
+        if key in current:
+            continue
+        if "lost" in entry or not trusted:
+            lost = entry.get("lost", now)
+            if now - lost < LOST_AGENT_KEPT:
+                merged[key] = dict(entry, lost=lost)
+            continue
+        kind = departure_change(entry, current, known)
+        if kind:
+            changes.append((kind, entry))
+    return changes, merged
+
+
+def read_agent_log(path):
+    try:
+        data = json.loads(read_text_file(path))
+        seq, known, events = (data[k] for k in ("seq", "known", "events"))
+        sound = (type(seq) is int
+                 and all(set(KNOWN_FIELDS) <= set(e) and isinstance(e["tasks"], list)
+                         and isinstance(e.get("lost", 0), (int, float)) for e in known.values())
+                 and all(set(EVENT_FIELDS) <= set(e) and type(e["seq"]) is int and isinstance(e["tasks"], list)
+                         for e in events))
+        if sound:
+            return seq, known, events[-EVENTS_KEPT:]
+    except FileNotFoundError:
+        return 0, {}, []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    print(f"Could not read the agent events in {path}; starting a new list", file=sys.stderr, flush=True)
+    return 0, {}, []
+
+
+class AgentLog:
+
+    def __init__(self, path, board):
+        self.path = path
+        self.board = board
+        self.lock = threading.Lock()
+        self.interrupted = True
+        self.seq, self.known, self.events = read_agent_log(path)
+
+    def observe(self, activity):
+        with self.lock:
+            if not activity["available"]:
+                self.interrupted = True
+                return
+            trusted = not activity["truncated"] and not self.interrupted
+            changes, known = compare_agents(self.known, agent_entries(activity["worktrees"]), trusted, time.time())
+            changed = bool(changes) or known != self.known
+            self.interrupted, self.known = False, known
+            for kind, entry in changes:
+                self.seq += 1
+                event = {field: entry.get(field) for field in EVENT_FIELDS}
+                event.update(seq=self.seq, at=now_iso(), kind=kind, top=not entry["sub"] and not entry["parent"])
+                self.events.append(event)
+            del self.events[:-EVENTS_KEPT]
+            if changed:
+                self.save()
+
+    def save(self):
+        data = {"board": self.board, "seq": self.seq, "known": self.known, "events": self.events}
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            write_text_atomic(self.path, json.dumps(data) + "\n")
+        except OSError as e:
+            print(f"Could not keep the agent events in {self.path}: {e}", file=sys.stderr, flush=True)
+
+    def after(self, seq):
+        with self.lock:
+            return {"last": self.seq, "events": [e for e in self.events if e["seq"] > seq]}
+
+
+class AgentRecorder:
+
+    def __init__(self, server):
+        self.server = server
+        self.folder = os.path.join(os.path.dirname(state_file()), "events")
+        self.lock = threading.Lock()
+        self.logs = {}
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def log(self, board):
+        with self.lock:
+            if board not in self.logs:
+                name = hashlib.sha1(os.fsencode(path_key(board))).hexdigest()[:20]
+                self.logs[board] = AgentLog(os.path.join(self.folder, f"{name}.json"), board)
+            return self.logs[board]
+
+    def run(self):
+        seen = None
+        while not self.stopped.wait(RECORD_TICK):
+            try:
+                seen = self.record(seen)
+            except Exception as e:
+                print(f"Could not record the agent events: {e!r}", file=sys.stderr, flush=True)
+
+    def record(self, seen):
+        with self.server.boards_lock:
+            boards = list(self.server.boards.values())
+        with self.lock:
+            for board in set(self.logs) - set(boards):
+                del self.logs[board]
+        if not boards:
+            return seen
+        reader = self.server.orca
+        if reader.read_at is None or time.monotonic() - reader.read_at >= RECORD_EVERY:
+            try:
+                reader.read()
+            except ActivityError:
+                pass
+        read_at = reader.read_at
+        if read_at != seen:
+            for board in boards:
+                self.log(board).observe(board_activity(board, reader))
+        return read_at
+
+    def stop(self):
+        self.stopped.set()
+        self.thread.join(ORCA_TIMEOUT * 2)
+
+
 class BoardHandler(BaseHTTPRequestHandler):
     server_version = "Kanvas/" + VERSION
 
@@ -2480,6 +2846,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             except OSError:
                 return self._error(500, "kanvas.html is missing next to kanvas.py")
             return self._send(200, body, "text/html; charset=utf-8")
+        if rest == ["api", "events"]:
+            return self._events(path)
         if rest == ["api", "board"]:
             try:
                 with open(path, "rb") as f:
@@ -2490,6 +2858,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             if self.headers.get("If-None-Match") == tag:
                 return self._send(304, headers={"ETag": tag})
             return self._send(200, data, headers={"ETag": tag})
+        if rest == ["api", "activity"]:
+            return self._send(200, json.dumps(board_activity(path, self.server.orca)).encode("utf-8"))
         if len(rest) == 2 and rest[0] == FILES_DIR:
             return self._image(path, f"{FILES_DIR}/{rest[1]}")
         return self._error(404, "Not found")
@@ -2533,6 +2903,15 @@ class BoardHandler(BaseHTTPRequestHandler):
         `manage` says whether this request may open or close Kanvas to phones."""
         urls = [f"{base}{quote(name)}/" for base in self.server.main.phone]
         info = {"urls": urls, "qr": qr_svg(urls[0]) if urls else None, "manage": self._may_manage()}
+        self._send(200, json.dumps(info).encode("utf-8"))
+
+    def _events(self, board):
+        try:
+            after = int(parse_qs(urlparse(self.path).query).get("after", ["0"])[0])
+        except ValueError:
+            after = 0
+        recorder = self.server.main.recorder
+        info = recorder.log(board).after(after) if recorder else {"last": 0, "events": []}
         self._send(200, json.dumps(info).encode("utf-8"))
 
     def do_POST(self):
@@ -2879,6 +3258,7 @@ def cmd_serve(args):
         print("Warning: listening beyond localhost; anyone who can reach this port can edit the board.")
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (board_url,)).start()
+    server.record_events()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
