@@ -5,8 +5,8 @@
 
 COMMAND defaults to `kanvas` on PATH. In a fresh temporary project the script
 checks the version, the help, the error outside a board, `init`, commands run
-from a subfolder, `export`, `serve` (with a second project joining it, then `--saved` reopening both), the copy of kanvas.py that `init` installs
-for agents, and the hint when that copy is out of date. It stops with exit
+from a subfolder, `export`, `serve` (with a second project joining it, `open` giving both links, then `--saved` reopening both),
+the copy of kanvas.py that `init` installs for agents, and the hint when that copy is out of date. It stops with exit
 code 1 at the first failure.
 """
 
@@ -40,8 +40,8 @@ def ok(what):
     print(f"ok   {what}")
 
 
-def run(cmd, cwd):
-    proc = subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, encoding="utf-8", errors="replace")
+def run(cmd, cwd, env=ENV):
+    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise CheckFailed(f"{' '.join(cmd)} exited with {proc.returncode}\n{proc.stdout}{proc.stderr}")
     return proc.stdout
@@ -99,6 +99,20 @@ def stop(server):
         server.wait()
 
 
+def check_open(kanvas, port, boards, cwd, unrelated):
+    """`open` in a project gives its board's link; from any other folder it takes a board's name or lists them."""
+    links = [f"This computer: http://127.0.0.1:{port}/{b['name']}/" for b in boards]
+    command = kanvas + ["open", "--port", str(port)]
+    env = dict(ENV, SSH_CONNECTION="check")
+    expect(run(command, cwd, env), links[0], "open in a project's subfolder")
+    expect(run(command + [boards[1]["name"].upper()], unrelated, env), links[1], "open by name")
+    out = run(command, unrelated, env)
+    for link in links:
+        expect(out, link, "open outside a project")
+    if os.listdir(unrelated):
+        raise CheckFailed(f"open created files in an unrelated folder: {os.listdir(unrelated)}")
+
+
 def check_serve(kanvas, cwd, log_path, other):
     """Serve the project from `cwd`, then the one in `other`, which must open in the same Kanvas."""
     server, port, boards = start_serving(kanvas, cwd, log_path)
@@ -117,6 +131,9 @@ def check_serve(kanvas, cwd, log_path, other):
             raise CheckFailed(f"the second project's board is not open: {boards}")
         json.loads(get(f"http://127.0.0.1:{port}/{boards[1]['name']}/api/board"))
         expect(get(f"http://127.0.0.1:{port}/"), boards[1]["name"], "the list of open boards")
+
+        with tempfile.TemporaryDirectory(prefix="kanvas-unrelated-") as unrelated:
+            check_open(kanvas, port, boards, cwd, unrelated)
     finally:
         stop(server)
 
@@ -171,7 +188,7 @@ def check(kanvas, project):
     finally:
         shutil.rmtree(other, ignore_errors=True)
     ok("serve answers with the page and the board, serve in a second project opens it in the same Kanvas, "
-       "and serve --saved reopens both")
+       "open gives their links from any folder, and serve --saved reopens both")
     expect(run(kanvas + ["service", "status"], project), "Remembered boards (", "service status")
     ok("service status lists the remembered boards")
 
