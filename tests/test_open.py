@@ -166,9 +166,9 @@ class StoppedServiceTests(OpenBoards):
             f.write(text)
         os.chmod(path, 0o755)
 
-    def remember(self, phone):
+    def remember(self, phone, boards=None):
         with open(os.path.join(self.env["KANVAS_STATE_DIR"], "boards.json"), "w") as f:
-            json.dump({"boards": [self.mapa], "phone": phone, "names": {}}, f)
+            json.dump({"boards": [self.mapa] if boards is None else boards, "phone": phone, "names": {}}, f)
 
     def stop(self):
         if os.path.isfile(self.pid):
@@ -189,6 +189,13 @@ class StoppedServiceTests(OpenBoards):
     def test_it_waits_for_the_started_service_to_open_to_tailscale(self):
         self.program("tailscale", TAILSCALE.format(python=sys.executable))
         self.remember(phone=True)
+        _, out, _ = self.open_cli(self.port, cwd=os.path.dirname(self.mapa))
+        self.assertIn(f"  Tailscale:     http://127.0.0.2:{self.port}/mapa/", out)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a second loopback address")
+    def test_it_waits_for_tailscale_when_no_board_was_remembered(self):
+        self.program("tailscale", TAILSCALE.format(python=sys.executable))
+        self.remember(phone=True, boards=[])
         _, out, _ = self.open_cli(self.port, cwd=os.path.dirname(self.mapa))
         self.assertIn(f"  Tailscale:     http://127.0.0.2:{self.port}/mapa/", out)
 

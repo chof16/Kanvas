@@ -3104,7 +3104,7 @@ def tailscale_remembered():
 def kanvas_for_open(port, board, wait=10):
     running = find_running(port)
     if running:
-        return running[0]
+        return running[0], 0
     if not service_installed():
         serve = command_line("serve" if board else "serve --saved")
         raise KanvasError(f"Kanvas is not running. Start it with `{serve}`, "
@@ -3117,12 +3117,12 @@ def kanvas_for_open(port, board, wait=10):
             raise KanvasError(f"The Kanvas service was started but has not answered; "
                               f"`{command_line('service status')}` says when it runs.")
         time.sleep(0.25)
-    url = running[0]
-    if tailscale:
-        boards = running_boards(url)
-        while boards and not tailscale_links(url, boards[0]["name"]) and time.monotonic() < deadline:
-            time.sleep(0.25)
-    return url
+    return running[0], deadline if tailscale else 0
+
+
+def await_tailscale(url, name, deadline):
+    while time.monotonic() < deadline and not tailscale_links(url, name):
+        time.sleep(0.25)
 
 
 def match_names(names, wanted):
@@ -3163,12 +3163,15 @@ def has_screen():
 def cmd_open(args):
     explicit = getattr(args, "board", None) or os.environ.get("KANVAS_BOARD")
     path = board_path(args) if not args.name and (explicit or find_board()) else None
-    url = kanvas_for_open(args.port, path)
+    url, tailscale_deadline = kanvas_for_open(args.port, path)
     if path:
         board_url = join_running(url, path)[0]
         name = unquote(board_url[len(url):].rstrip("/"))
+        await_tailscale(url, name, tailscale_deadline)
     else:
         names = [b["name"] for b in running_boards(url)]
+        if names:
+            await_tailscale(url, names[0], tailscale_deadline)
         if not args.name:
             print("\n".join(all_boards_lines(url, names)))
             return

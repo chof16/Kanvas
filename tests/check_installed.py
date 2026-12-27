@@ -100,7 +100,6 @@ def stop(server):
 
 
 def check_open(kanvas, port, boards, cwd, unrelated):
-    """`open` in a project gives its board's link; from any other folder it takes a board's name or lists them."""
     links = [f"This computer: http://127.0.0.1:{port}/{b['name']}/" for b in boards]
     command = kanvas + ["open", "--port", str(port)]
     env = dict(ENV, SSH_CONNECTION="check")
