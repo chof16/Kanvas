@@ -47,7 +47,12 @@ class MemoryBrowserTests(unittest.TestCase):
         self.page = self.start_chrome()
 
     def open_memory(self):
-        self.page.js("document.querySelector('#memory-open').click()")
+        self.page.js("document.querySelector('.board-title').click()")
+        self.page.js("[...document.querySelectorAll('[role=menuitem]')].find((b) => b.textContent === 'Memory…').click()")
+
+    def screen(self, width, height, touch=False):
+        self.page.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=touch)
+        self.page.send("Emulation.setTouchEmulationEnabled", enabled=touch)
 
     def expand(self, scope, title):
         self.page.js(f"[...document.querySelectorAll('{scope} .mem-head')]"
@@ -102,21 +107,33 @@ class MemoryBrowserTests(unittest.TestCase):
         self.assertTrue(self.page.js("document.querySelector('#panel .task-memory').hidden"))
         self.assertEqual(self.page.logged(), [])
 
-    def test_t6_on_a_phone_the_view_opens_from_the_display_menu(self):
-        self.page.send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+    def test_t6_on_a_phone_the_view_opens_from_the_board_menu(self):
+        self.screen(390, 844, touch=True)
         self.load()
-        self.assertEqual(self.page.js("getComputedStyle(document.querySelector('#memory-open')).display"), "none")
-        self.page.js("document.querySelector('#display').click()")
-        self.page.js("document.querySelector('#memory-row').click()")
+        self.open_memory()
         self.until("the recent memories", f"{IN_DIALOG}.length === 4")
         self.assertTrue(self.page.js("document.querySelector('dialog.dlg').getBoundingClientRect().right <= innerWidth"))
         self.assertEqual(self.page.logged(), [])
 
-    def test_t6_on_a_two_row_header_the_button_sits_between_the_display_and_new_task_buttons(self):
+    def test_the_memory_view_takes_no_width_from_the_boards_name(self):
+        with open(self.path, encoding="utf-8") as f:
+            board = json.load(f)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(dict(board, title="Kanvas fork"), f)
+        for width, height, touch in ((1440, 900, False), (1201, 900, False), (1180, 820, True)):
+            self.screen(width, height, touch)
+            self.load()
+            self.until(f"the layout at {width}px", f"innerWidth === {width}")
+            self.assertEqual(self.page.js("matchMedia('(pointer: coarse)').matches"), touch, width)
+            name, whole = self.page.js("(() => { const t = document.querySelector('.board-title .t');"
+                                       " return [t.textContent, t.scrollWidth <= t.clientWidth]; })()")
+            self.assertEqual((name, whole), ("Kanvas fork", True), f"the board's name is cut at {width}px")
+        self.assertEqual(self.page.logged(), [])
+
+    def test_every_item_of_a_two_row_header_has_a_css_order(self):
         self.load()
-        self.assertEqual(self.page.js("getComputedStyle(document.querySelector('#memory-open')).order"), "0")
         for width in (1150, 900, 641):
-            self.page.send("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+            self.screen(width, 900)
             self.until(f"the layout at {width}px", f"innerWidth === {width}")
             unordered = self.page.js(
                 "(() => { const items = (box) => [...box.children].flatMap("
@@ -125,13 +142,6 @@ class MemoryBrowserTests(unittest.TestCase):
                 ".filter((e) => e.getClientRects().length && getComputedStyle(e).order === '0')"
                 ".map((e) => e.id || e.className); })()")
             self.assertEqual(unordered, [], f"header items without a CSS order go first at {width}px")
-            brand, display, button, new_task = self.page.js(
-                "['.brand', '#display', '#memory-open', '#new-task']"
-                ".map((s) => document.querySelector(s).getBoundingClientRect().toJSON())")
-            self.assertLessEqual(brand["right"], display["left"], width)
-            self.assertLessEqual(display["right"], button["left"], width)
-            self.assertLessEqual(button["right"], new_task["left"], width)
-            self.assertLess(button["top"], brand["bottom"], width)
         self.assertEqual(self.page.logged(), [])
 
     def test_t8_with_engram_down_the_view_says_so_and_the_board_works(self):

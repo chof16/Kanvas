@@ -208,7 +208,7 @@ The browser's **Open to my phone** and **Stop opening to phones** are remembered
 
 ## Project memory
 
-If your agents keep memories in [Engram](https://github.com/Gentleman-Programming/engram), the board can show what they remember about the project. The **Memory** button in the header (on a phone, **Memory** in the Display menu) lists the recent memories by day, searches them, filters them by type and shows each one in full. A task's panel lists the memories that mention its ID.
+If your agents keep memories in [Engram](https://github.com/Gentleman-Programming/engram), the board can show what they remember about the project. **Memory…** in the board menu (click the board's name) lists the recent memories by day, searches them, filters them by type and shows each one in full. A task's panel lists the memories that mention its ID.
 
 Kanvas only reads. It asks the Engram daemon on your computer, at `http://127.0.0.1:7437` or at the address in `KANVAS_ENGRAM_URL`, for the project Engram names for the board's folder, and refuses memories of other projects. Whoever can open the board, a phone on your Tailscale network included, can read that project's memories. If Engram is not running, the Memory view says so and the rest of the board works as usual.
 

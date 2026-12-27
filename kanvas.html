@@ -438,7 +438,6 @@ dialog.dlg:has(.memory) { width: min(760px, calc(100vw - 32px)); }
 .mem-filters { display: flex; gap: 8px; margin-bottom: 8px; }
 .mem-filters input { flex: 1; }
 .mem-filters select { max-width: 45%; }
-#memory-row { justify-content: center; border-color: var(--border); }
 .mem-list { height: min(560px, calc(var(--vv-height, 100dvh) - 210px)); overflow-y: auto; padding-right: 6px; }
 .mem-list .section-head { margin: 10px 0 2px; }
 .mem-head { display: flex; align-items: baseline; width: 100%; padding: 6px 4px; border-color: transparent; background: transparent; text-align: left; white-space: normal; }
@@ -676,7 +675,6 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
   .board-title { max-width: 100%; }
   .seg { order: 2; }
   #display, #inbox { order: 3; }
-  #memory-open { order: 3; }
   #new-task { order: 4; }
   header.top > .spacer { order: 5; flex: 0 0 100%; height: 6px; }
   #chips { order: 6; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -757,7 +755,6 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
   #filter { display: inline-flex; order: 2; }
   #yolo-chip { order: 2; }
   #undo, #redo { order: 4; }
-  #memory-open { display: none; }
   #inbox { padding: 0 4px; gap: 2px; }
   .d-label kbd { display: none; }
 
@@ -834,7 +831,6 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
     <button id="redo" class="ghost icon-btn" data-icon="redo" data-tip="Nothing to redo" data-key="Ctrl+Shift+Z" aria-label="Redo" disabled></button>
     <button id="new-task" class="primary" data-icon="plus" data-tip="New task" data-key="N" aria-label="New task"><span class="lbl">New task</span></button>
   </div>
-  <button id="memory-open" class="ghost icon-btn" data-icon="memory" data-tip="What agents remember about this project" aria-haspopup="dialog" aria-label="Memory" hidden></button>
   <button id="help" class="ghost icon-btn" data-icon="help" data-tip="Keyboard shortcuts" data-key="?" aria-label="Keyboard shortcuts"></button>
 </header>
 <div id="problems" class="banner" hidden></div>
@@ -2668,7 +2664,6 @@ function render() {
   if (!board) return;
   const focused = document.activeElement;
   renderHeader();
-  $("#memory-open").hidden = store.kind !== "server";
   renderProblems();
   $("#graph-view").hidden = ui.view !== "graph";
   $("#board-view").hidden = ui.view !== "board";
@@ -5082,6 +5077,7 @@ function boardMenu() {
     boards.length ? "sep" : null,
     store.readOnly ? null : { label: "Rename board", icon: "edit", run: () => { ui.editingTitle = true; renderHeader(); } },
     store.readOnly ? null : { label: "Groups…", icon: "lanes", run: groupsDialog },
+    store.kind === "server" ? { label: "Memory…", icon: "memory", run: memoryDialog } : null,
     store.kind === "server" ? { label: "Open on your phone…", icon: "phone", run: phoneDialog } : null,
     store.kind === "server" && canManageBoards && !closedBoard ? { label: "Close current board", icon: "x", run: closeBoard } : null,
     phone.matches ? null : "sep",
@@ -5103,7 +5099,6 @@ function displayMenu() {
     node.replaceChildren(...compact(
       // Phones have no room for the view switch in the header.
       phone.matches && row("View", ["G", "B"], seg("View", [["graph", "Graph", "graph"], ["board", "Board", "columns"]], ui.view, (v) => { setView(v); fill(); })),
-      phone.matches && store.kind === "server" && row("Memory", [], h("button", { type: "button", id: "memory-row", onclick: () => { closeMenu(); memoryDialog(); } }, icon("memory"), "Open")),
       graph && h("div", { class: "d-head" }, "Graph"),
       graph && row("Direction", ["L"], seg("Direction", [["horizontal", "Left to right", "right"], ["vertical", "Top to bottom", "down"]], prefs.orient === "vertical" ? "vertical" : "horizontal", toggleOrient)),
       // Phones have no room for the spacing slider in the zoom bar.
@@ -5692,8 +5687,6 @@ function taskMemorySection(t) {
   entry.loaded.then(show);
   return section;
 }
-
-$("#memory-open").addEventListener("click", memoryDialog);
 
 // ---------------------------------------------------------------------------
 // Wiring
