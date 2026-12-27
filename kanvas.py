@@ -3818,12 +3818,14 @@ def service_uninstall():
     print("Kanvas no longer starts when you log in." if removed else "Kanvas was not set to start when you log in.")
 
 
-def service_status():
-    path = service_paths()
+def service_installed():
     if os.name == "nt":
-        installed = run_quiet(["schtasks", "/Query", "/TN", SERVICE_NAME])[0] == 0
-    else:
-        installed = os.path.exists(path)
+        return run_quiet(["schtasks", "/Query", "/TN", SERVICE_NAME])[0] == 0
+    return os.path.exists(service_paths())
+
+
+def service_status():
+    installed = service_installed()
     print("Starts when you log in: " + ("yes" if installed else "no (`kanvas service install` sets that up)"))
     running = find_running(DEFAULT_PORT)
     print(f"Running: yes, at {running[0]}" if running else "Running: no")
@@ -3841,6 +3843,129 @@ def service_status():
 
 def cmd_service(args):
     {"install": lambda: service_install(args.tailscale), "uninstall": service_uninstall, "status": service_status}[args.action]()
+
+
+def start_service():
+    if os.name == "nt":
+        command = ["schtasks", "/Run", "/TN", SERVICE_NAME]
+    elif sys.platform == "darwin":
+        domain = f"gui/{os.getuid()}"
+        run_quiet(["launchctl", "bootstrap", domain, service_paths()])
+        command = ["launchctl", "kickstart", f"{domain}/{SERVICE_NAME}"]
+    else:
+        command = ["systemctl", "--user", "start", f"{SERVICE_NAME}.service"]
+    code, out = run_quiet(command)
+    if code:
+        raise KanvasError(f"`{' '.join(command)}` failed: {out or f'exit code {code}'}")
+
+
+def ask_running(url):
+    try:
+        with LOCAL.open(url, timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise KanvasError(f"Kanvas did not answer at {url}: {e}")
+
+
+def running_boards(url):
+    return ask_running(url + "api/boards")["boards"]
+
+
+def tailscale_links(url, name):
+    return ask_running(f"{url}{quote(name)}/api/phone")["urls"]
+
+
+def tailscale_remembered():
+    try:
+        return json.loads(read_text_file(state_file())).get("phone") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def kanvas_for_open(port, board, wait=10):
+    running = find_running(port)
+    if running:
+        return running[0], 0
+    if not service_installed():
+        serve = command_line("serve" if board else "serve --saved")
+        raise KanvasError(f"Kanvas is not running. Start it with `{serve}`, "
+                          f"or have it start by itself with `{command_line('service install')}`.")
+    tailscale = tailscale_remembered()
+    start_service()
+    deadline = time.monotonic() + wait
+    while not (running := find_running(port)):
+        if time.monotonic() >= deadline:
+            raise KanvasError(f"The Kanvas service was started but has not answered; "
+                              f"`{command_line('service status')}` says when it runs.")
+        time.sleep(0.25)
+    return running[0], deadline if tailscale else 0
+
+
+def await_tailscale(url, name, deadline):
+    while time.monotonic() < deadline and not tailscale_links(url, name):
+        time.sleep(0.25)
+
+
+def match_names(names, wanted):
+    folded = wanted.casefold()
+    return ([n for n in names if n == wanted]
+            or [n for n in names if n.casefold() == folded]
+            or [n for n in names if n.casefold().startswith(folded)])
+
+
+def link_lines(local, tailscale):
+    lines = [f"  This computer: {local}"]
+    if tailscale:
+        lines.append("  Tailscale:     " + "  or  ".join(tailscale))
+    return lines
+
+
+def board_lines(url, names):
+    return [line for name in names
+            for line in [name] + link_lines(f"{url}{quote(name)}/", tailscale_links(url, name))]
+
+
+def all_boards_lines(url, names):
+    if not names:
+        return [f"No boards are open. Run `{command_line('serve')}` in a project to open its board."]
+    suffix = len(quote(names[0]) + "/")
+    bases = [link[:-suffix] for link in tailscale_links(url, names[0])]
+    return ["All boards"] + link_lines(url, bases) + board_lines(url, names)
+
+
+def has_screen():
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    if os.name == "nt" or sys.platform == "darwin":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def cmd_open(args):
+    explicit = getattr(args, "board", None) or os.environ.get("KANVAS_BOARD")
+    path = board_path(args) if not args.name and (explicit or find_board()) else None
+    url, tailscale_deadline = kanvas_for_open(args.port, path)
+    if path:
+        board_url = join_running(url, path)[0]
+        name = unquote(board_url[len(url):].rstrip("/"))
+        await_tailscale(url, name, tailscale_deadline)
+    else:
+        names = [b["name"] for b in running_boards(url)]
+        if names:
+            await_tailscale(url, names[0], tailscale_deadline)
+        if not args.name:
+            print("\n".join(all_boards_lines(url, names)))
+            return
+        matches = match_names(names, args.name)
+        if len(matches) != 1:
+            problem = (f'"{args.name}" matches more than one board:' if matches
+                       else f'No open board is called "{args.name}".')
+            raise KanvasError("\n".join([problem] + (board_lines(url, matches) if matches else all_boards_lines(url, names))))
+        name = matches[0]
+        board_url = f"{url}{quote(name)}/"
+    print("\n".join([name] + link_lines(board_url, tailscale_links(url, name))))
+    if has_screen():
+        webbrowser.open(board_url)
 
 
 # ---------------------------------------------------------------------------
@@ -3965,6 +4090,10 @@ def build_parser():
     p.add_argument("--tailscale", action="store_true", help="also open the boards to your phone and other devices on your Tailscale network")
     p.add_argument("--saved", action="store_true", help="serve only the boards open last time, without a project of its own (for `kanvas service`)")
     p.add_argument("--no-open", action="store_true", help="do not open a browser")
+    p = add("open", cmd_open, "open a board in your browser and print its links, from any folder")
+    p.add_argument("name", nargs="?", help="a board's name or the start of it (default: this folder's board; outside a project, list them)")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT,
+                   help="look for Kanvas on this port and the next 19 (default: %(default)s)")
     p = add("close", cmd_close, "close this board without deleting its file; the last board stops Kanvas")
     p.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="look for Kanvas on this port and the next 19 (default: %(default)s)")

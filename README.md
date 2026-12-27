@@ -208,6 +208,32 @@ This needs Kanvas installed with `uv tool install kanvas-board`, as in [Quick st
 
 The browser's **Open to my phone** and **Stop opening to phones** are remembered the same way, so you can also change phone access from the board.
 
+### Open a board from any folder
+
+```bash
+kanvas open          # this folder's board; outside a project, the list of open boards with their links
+kanvas open mapa     # a board by its name, or the start of its name, from any folder
+```
+
+A board's name is the one in its address, such as `mapa` in `http://127.0.0.1:8765/mapa/`; capitals do not matter. `open` prints the board's link for this computer, and for Tailscale while Kanvas is open to phones, then opens it in your browser. Over SSH, or on Linux without a screen, it only prints them. When Kanvas is not running, `open` starts the service set up by `kanvas service install`; without one, it says which command to run. It never creates a board.
+
+#### From Windows
+
+To open the boards of another computer, the hub, from PowerShell, add this function to your profile (`notepad $PROFILE`) and put your own user and computer in the first line. It needs the hub's Kanvas installed with `uv tool install` and open over Tailscale (`kanvas service install --tailscale`), and SSH access to the hub. Nothing is installed on Windows.
+
+```powershell
+$KanvasHub = "user@hub"
+function kanvas {
+    param([string]$Name)
+    $out = ssh $KanvasHub "~/.local/bin/kanvas open $Name"
+    $out
+    $link = $out | Select-String -Pattern 'Tailscale:\s+(\S+)' | Select-Object -First 1
+    if ($link) { Start-Process $link.Matches[0].Groups[1].Value }
+}
+```
+
+`kanvas mapa` opens that board in your Windows browser, and `kanvas` alone opens the list of boards.
+
 ## Project memory
 
 If your agents keep memories in [Engram](https://github.com/Gentleman-Programming/engram), the board can show what they remember about the project. **Memory…** in the board menu (click the board's name) lists the recent memories by day, searches them, filters them by type and shows each one in full. A task's panel lists the memories that mention its ID.
@@ -239,6 +265,7 @@ You type `kanvas <command>`; `kanvas -h` lists the commands and `kanvas <command
 | `undepend ID ON [ON ...]` | Remove dependencies from a proposal |
 | `check` | Validate the board; exit code 1 on errors |
 | `serve [--port N] [--host H] [--tailscale]` | Open the board in the browser; when Kanvas already runs for another project, open the board there and return. In a project without a board, offer to create one first. `--tailscale` also opens the boards to your phone over Tailscale |
+| `open [NAME] [--port N]` | Open a board in the browser and print its links: this folder’s, or one by name from any folder; outside a project, list them |
 | `close [--port N]` | Close the current project’s board (or `-b PATH`) without deleting its file; closing the last board stops Kanvas |
 | `serve --saved` | Serve only the boards open last time, without a project of its own; what `service` runs |
 | `service install [--tailscale]` / `uninstall` / `status` | Start Kanvas when you log in, so your boards are always open; `--tailscale` also opens them to your phone |
