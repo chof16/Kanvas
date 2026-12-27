@@ -79,7 +79,18 @@ def answer(args):
         subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "-b", branch, path, option(args, "--base-branch")],
                        check=True, capture_output=True)
         record(f"worktree {branch}")
+        with state() as data:
+            data.setdefault("worktrees", {})[path] = {"displayName": option(args, "--name"),
+                                                      "parent": option(args, "--parent-worktree")}
         return {"worktree": {"path": path, "branch": branch}}, None
+    if command == "worktree show":
+        with state() as data:
+            return {"worktree": data.get("worktrees", {}).get(cwd, {})}, None
+    if command == "worktree set":
+        with state() as data:
+            data.setdefault("worktrees", {}).setdefault(cwd, {})["displayName"] = option(args, "--display-name")
+            data.setdefault("sets", []).append(args)
+        return {}, None
     if command == "worktree rm":
         subprocess.run(["git", "-C", cwd, "worktree", "remove", cwd], check=True, capture_output=True)
         record(f"removed {os.path.basename(cwd)}")
