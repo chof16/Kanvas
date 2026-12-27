@@ -7,12 +7,15 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | Path | What it is |
 |------|------------|
 | `kanvas.py` | CLI, board model, local server, `init` / `import` / `export`. Python 3.8+, standard library only |
-| `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript, no build step |
+| `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript. Built from `page/` and committed, so using Kanvas needs no build |
+| `page/` | The sources of `kanvas.html`, split by subject: the markup in `*.html`, the styles in `css/`, the script in `js/` |
+| `build_page.py` | Joins `page/` into `kanvas.html`, in the order listed in its `SOURCES`; `--check` writes nothing and fails if the page is out of date. Python 3.8+, standard library only |
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
-| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, one place that looks up the shown card, and no git range built inline in the dispatcher (`revision_range` refuses an empty end) |
+| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files and the page build, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), and a `kanvas.html` that matches its sources, each at most 800 lines, each script parsing on its own |
+| `tests/test_page.py` | Tests for `build_page.py`, on a copy of the sources |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |
@@ -26,14 +29,15 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 ## Rules
 
 - **Zero dependencies.** `kanvas.py` uses only the standard library and must run on Python 3.8 on Linux, macOS and Windows. `kanvas.html` loads nothing from the network.
-- **One format, two writers.** `kanvas.py` (`canonical`, `dumps`) and `kanvas.html` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
+- **Never edit `kanvas.html` by hand.** Edit its sources in `page/`, run `python build_page.py` and commit both. A new source goes in `SOURCES` in `build_page.py`. Script sources hold whole statements, and `js/` files are cut before they pass 800 lines, as any source is.
+- **One format, two writers.** `kanvas.py` (`canonical`, `dumps`) and `page/js/model.js` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
 - **The CLI enforces the agent workflow.** Agents can propose, start, finish (with a summary), pause, note and add dependencies, and they can edit, withdraw and rewire proposals until a human approves them. Approving, changing approved tasks and marking done stay human-only, in the browser. Turning YOLO on approves the chain's proposals; a proposal an agent links into the chain later stays a proposal.
 - **Only the dispatcher sends work back** from review to in progress. `send_back` lives in `kanvas_flow.py` and has no CLI command. The dispatcher starts and finishes its tasks through the CLI, under the same rules as agents, so dispatched agents only add notes and write their result file.
 - **Only the dispatcher publishes, and only accepted work.** With `pull_requests` on, it pushes a task's branch and opens its pull request after the human marks it done. It never merges, never force-pushes and never pushes the base branch. It notes the result on the done task with its own function, because `note` refuses done tasks.
 - **Done is not merged.** YOLO marks tasks done without review, so the dispatcher never starts a dependent task because its dependency is done.
 - **The dispatcher stays harness-neutral.** Agents report only through the Kanvas CLI, git and a result file, and are started through the `Runner` interface. No step may need a memory or cloud service.
 - **Never turn the browser's sandbox or web security off**, in code, tests or workflows.
-- **No comments** in `kanvas_flow.py` or in `test_flow.py`, `stub_orca.py`, `stub_gh.py` and `test_lint.py` under `tests/`; only shebangs, license headers and lint directives.
+- **No comments** in `kanvas_flow.py`, in `build_page.py`, or in `test_flow.py`, `stub_orca.py`, `stub_gh.py`, `test_lint.py` and `test_page.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
 - **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
 - **Writes are safe.** Every CLI write goes through `mutate()`: lock, load, change, atomic replace. Failed commands leave the file untouched. Browser saves are compare-and-swap through the server (`If-Match`, 409 with the current board, the change is replayed).
@@ -54,7 +58,7 @@ uv build && uv tool install --force dist/*.whl
 python tests/check_installed.py
 ```
 
-The graph layout lives in the "Graph layout" section of `kanvas.html`, which must stay free of DOM and app state so it runs under Node. When changing it, compare the clutter before and after:
+The graph layout lives in `page/js/layout.js`, the "Graph layout" section of `kanvas.html`, which must stay free of DOM and app state so it runs under Node. When changing it, compare the clutter before and after:
 
 ```bash
 python tests/layout_stats.py -v          # crossings, arrows under cards, straight arrows and bends, per board and flow
@@ -64,7 +68,7 @@ python tests/layout_stats.py --unfolded  # the same with every lane's finished t
 
 `LayoutTests` fails if crossings, arrows under cards or bends exceed its ceilings; lower them when the layout improves. In the browser console, `kanvasLayoutStats()` measures the board on screen.
 
-For changes to `kanvas.html`, also check the page in a browser:
+For changes to the page, run `python build_page.py`, then also check it in a browser:
 
 ```bash
 cp examples/sample.json /tmp/demo/kanvas.json
