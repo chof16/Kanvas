@@ -29,7 +29,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 ## Rules
 
 - **Zero dependencies.** `kanvas.py` uses only the standard library and must run on Python 3.8 on Linux, macOS and Windows. `kanvas.html` loads nothing from the network.
-- **Never edit `kanvas.html` by hand.** Edit its sources in `page/`, run `python build_page.py` and commit both. A new source goes in `SOURCES` in `build_page.py`. Script sources hold whole statements, and `js/` files are cut before they pass 800 lines, as any source is.
+- **Never edit `kanvas.html` by hand.** Edit its sources in `page/`, run `python build_page.py` and commit both. A new source goes in `SOURCES` in `build_page.py`. No source passes 800 lines, and each file in `js/` holds whole statements.
 - **One format, two writers.** `kanvas.py` (`canonical`, `dumps`) and `page/js/model.js` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
 - **The CLI enforces the agent workflow.** Agents can propose, start, finish (with a summary), pause, note and add dependencies, and they can edit, withdraw and rewire proposals until a human approves them. Approving, changing approved tasks and marking done stay human-only, in the browser. Turning YOLO on approves the chain's proposals; a proposal an agent links into the chain later stays a proposal.
 - **Only the dispatcher sends work back** from review to in progress. `send_back` lives in `kanvas_flow.py` and has no CLI command. The dispatcher starts and finishes its tasks through the CLI, under the same rules as agents, so dispatched agents only add notes and write their result file.
