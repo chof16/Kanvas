@@ -400,7 +400,7 @@ python kanvas_flow.py resume TR-02
 TR-02: stage queued
 ```
 
-It works only on a task at `held` or `needs_human`, and resets its loop count. The work starts at the next `run` pass. On any other task it fails, with a message such as `Error: TR-02 is at stage 'review'; only a stopped task can be resumed` or `Error: XX-99 is not tracked`.
+On a task at `held` or `needs_human` it resets the loop count, and the work starts at the next `run` pass. On a task whose pull request failed it prints nothing, and the next `run` pass tries the pull request again. On any other task it fails, with a message such as `Error: TR-02 is at stage 'review'; only a stopped task can be resumed` or `Error: XX-99 is not tracked`.
 
 ### Role skills
 
