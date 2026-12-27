@@ -112,6 +112,28 @@ class MemoryBrowserTests(unittest.TestCase):
         self.assertTrue(self.page.js("document.querySelector('dialog.dlg').getBoundingClientRect().right <= innerWidth"))
         self.assertEqual(self.page.logged(), [])
 
+    def test_t6_on_a_two_row_header_the_button_sits_between_the_display_and_new_task_buttons(self):
+        self.load()
+        self.assertEqual(self.page.js("getComputedStyle(document.querySelector('#memory-open')).order"), "0")
+        for width in (1150, 900, 641):
+            self.page.send("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+            self.until(f"the layout at {width}px", f"innerWidth === {width}")
+            unordered = self.page.js(
+                "(() => { const items = (box) => [...box.children].flatMap("
+                "(e) => getComputedStyle(e).display === 'contents' ? items(e) : [e]);"
+                " return items(document.querySelector('header.top'))"
+                ".filter((e) => e.getClientRects().length && getComputedStyle(e).order === '0')"
+                ".map((e) => e.id || e.className); })()")
+            self.assertEqual(unordered, [], f"header items without a CSS order go first at {width}px")
+            brand, display, button, new_task = self.page.js(
+                "['.brand', '#display', '#memory-open', '#new-task']"
+                ".map((s) => document.querySelector(s).getBoundingClientRect().toJSON())")
+            self.assertLessEqual(brand["right"], display["left"], width)
+            self.assertLessEqual(display["right"], button["left"], width)
+            self.assertLessEqual(button["right"], new_task["left"], width)
+            self.assertLess(button["top"], brand["bottom"], width)
+        self.assertEqual(self.page.logged(), [])
+
     def test_t8_with_engram_down_the_view_says_so_and_the_board_works(self):
         self.engram.stop()
         self.load()
