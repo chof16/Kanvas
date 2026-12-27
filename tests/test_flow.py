@@ -21,6 +21,7 @@ from test_kanvas import task, write_board  # noqa: E402
 
 FLOW_HOME = tempfile.mkdtemp(prefix="kanvas-flow-home-")
 os.environ["KANVAS_FLOW_HOME"] = FLOW_HOME
+os.environ.pop("ORCA_WORKTREE_ID", None)
 atexit.register(shutil.rmtree, FLOW_HOME, True)
 FLOW = os.path.join(ROOT, "kanvas_flow.py")
 DEFAULT_SKILLS = flow.DEFAULTS["skills_folder"]
@@ -1206,6 +1207,197 @@ class RoleSkillTests(FlowCase):
         self.assertNotIn("Edited", first)
         self.assertEqual((self.roles("DV-01"), self.spec("DV-01").prompt, self.runner.closed), (["coder"], first, []))
 
+    def test_42_parent_worktree_setting(self):
+        path = os.path.join(self.dir, "config.json")
+
+        def load(value):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"parent_worktree": value}, f)
+            return flow.load_config(path)["parent_worktree"]
+
+        for good in ("none", "branch:main", "path:/w", "id:repo::/w", "name:Board", "/w", "~/w"):
+            with self.subTest(value=good):
+                self.assertEqual(load(good), good)
+        for bad in ("", "None ", "main", "../w", "path:", 3, False, ["none"]):
+            with self.subTest(value=bad), self.assertRaises(flow.FlowError) as caught:
+                load(bad)
+            self.assertIn(path, str(caught.exception))
+        self.assertIsNone(flow.load_config()["parent_worktree"])
+        self.assertEqual(flow.parent_selector(None, "repo::/w"), "id:repo::/w")
+        self.assertIsNone(flow.parent_selector(None, None))
+        self.assertIsNone(flow.parent_selector("none", "repo::/w"))
+        self.assertEqual(flow.parent_selector("branch:main", "repo::/w"), "branch:main")
+        self.assertEqual(flow.parent_selector("~/w", None), f"path:{os.path.expanduser('~/w')}")
+
+
+class OrcaDisplayTests(FlowCase):
+    def setUp(self):
+        super().setUp()
+        self.calls, self.names, self.parents, self.refuse, self.down = [], {}, {}, set(), set()
+        self.workspaces = flow.OrcaWorkspaces(self.repo, "main", self.orca)
+
+    def orca(self, args):
+        command = " ".join(args[:2])
+        options = dict(zip(args[2::2], args[3::2]))
+        self.calls.append(args)
+        if command in self.down:
+            raise flow.FlowError(f"{command} gave no answer")
+        if command in self.refuse or ("parent" in self.refuse and "--parent-worktree" in args):
+            raise flow.Refused(f"{command} failed: refused by the test")
+        if command == "worktree create":
+            path = os.path.join(self.dir, "worktrees", options["--name"])
+            git(self.repo, "worktree", "add", "-q", "-b", options["--branch"], path, "main")
+            self.names[path] = options["--name"]
+            self.parents[path] = options.get("--parent-worktree")
+            return {}
+        path = options["--worktree"][len("path:"):]
+        if command == "worktree set":
+            self.names[path] = options["--display-name"]
+            return {}
+        return {"worktree": {"displayName": self.names.get(path, "")}}
+
+    def called(self, command):
+        return [args for args in self.calls if " ".join(args[:2]) == command]
+
+    def shown(self, tid="DV-01"):
+        return self.names[self.workspaces.find(tid)[0]]
+
+    def started(self, **environment):
+        self.put(self.ready("DV-01"))
+        d = self.dispatcher()
+        with mock.patch.dict(os.environ, environment):
+            d.tick()
+        return d
+
+    def test_43_a_worktree_is_a_child_of_where_the_dispatcher_started(self):
+        self.started(ORCA_WORKTREE_ID="repo::/here")
+        [create] = self.called("worktree create")
+        self.assertEqual(create[-2:], ["--parent-worktree", "id:repo::/here"])
+        self.assertNotIn("--no-parent", create)
+
+    def test_43_the_planner_worktree_has_the_same_parent(self):
+        self.put(task("DV-01", "proposed", "DV", desc="An idea"))
+        with mock.patch.dict(os.environ, {"ORCA_WORKTREE_ID": "repo::/here"}):
+            self.dispatcher().tick()
+        self.assertEqual(list(self.parents.values()), ["id:repo::/here"])
+        self.assertEqual(list(self.names.values()), ["DV-01 · Planner"])
+
+    def test_43_the_setting_names_another_parent_and_reloads(self):
+        path = os.path.join(self.dir, "config.json")
+
+        def save(parent):
+            with open(path, "w", encoding="utf-8") as f:
+                roles = {role: {"runner": "fake"} for role in flow.AGENT_ROLES}
+                json.dump({"base_branch": "main", "parent_worktree": parent, "roles": roles}, f)
+
+        save("none")
+        self.put(self.ready("DV-01"))
+        d = flow.Dispatcher(flow.load_config(path), self.board_path, self.repo, self.state, self.workspaces,
+                            {"fake": self.runner}, out=lambda line: None, config_path=path)
+        self.dispatchers.append(d)
+        save("branch:main")
+        d.tick()
+        self.assertEqual(list(self.parents.values()), ["branch:main"])
+
+    def test_44_no_parent_when_set_to_none_or_outside_orca(self):
+        for name, setting, environment in (("none", "none", {"ORCA_WORKTREE_ID": "repo::/here"}),
+                                           ("outside Orca", None, {})):
+            with self.subTest(case=name):
+                self.calls.clear()
+                self.workspaces.parent_setting = setting
+                branch = f"tarea/DV-09-{len(self.names)}"
+                with mock.patch.dict(os.environ, environment):
+                    self.assertIsNone(self.workspaces.create(branch))
+                [create] = self.called("worktree create")
+                self.assertEqual(create[-1], "--no-parent")
+                self.assertNotIn("--parent-worktree", create)
+
+    def test_45_the_name_follows_every_role(self):
+        d = self.started()
+        seen = [self.shown()]
+        for _ in range(4):
+            self.play(d, "DV-01")
+            seen.append(self.shown())
+        self.assertEqual(seen, [f"DV-01 · {role}" for role in
+                                ("Coder", "Reviewer", "Simplifier", "Retest", "Ready")])
+        self.human("DV-01", "todo", "Sent back: again")
+        d.tick()
+        d.tick()
+        self.assertEqual(self.shown(), "DV-01 · Coder")
+
+    def test_45_a_task_marked_done_early_is_ready(self):
+        d = self.started()
+        self.human("DV-01", "done")
+        d.tick()
+        self.assertEqual((self.stage(d, "DV-01"), self.shown()), ("ready", "DV-01 · Ready"))
+
+    def test_46_a_name_somebody_changed_is_kept_and_no_comment_is_written(self):
+        d = self.started()
+        path = self.workspaces.find("DV-01")[0]
+        self.names[path] = "my own name"
+        for _ in range(4):
+            self.play(d, "DV-01")
+            self.assertEqual(self.names[path], "my own name")
+        self.dispatcher().tick()
+        self.assertEqual(self.names[path], "my own name")
+        self.assertEqual(len(self.called("worktree set")), 1)
+        self.assertFalse([args for args in self.calls if "--comment" in args])
+
+    def test_46_an_automatic_name_is_replaced(self):
+        d = self.started()
+        path = self.workspaces.find("DV-01")[0]
+        for automatic in ("", "tarea/DV-01-task-dv-01"):
+            self.names[path] = automatic
+            d.named.clear()
+            d.tick()
+            self.assertEqual(self.names[path], "DV-01 · Coder", repr(automatic))
+
+    def test_47_a_refused_parent_is_logged_and_one_worktree_is_made(self):
+        self.refuse.add("parent")
+        d = self.started(ORCA_WORKTREE_ID="repo::/gone")
+        self.assertEqual((self.roles(), self.stage(d, "DV-01")), (["coder"], "code"))
+        self.assertEqual([args[-1] for args in self.called("worktree create")], ["id:repo::/gone", "--no-parent"])
+        self.assertEqual(len(git(self.repo, "worktree", "list").splitlines()), 2)
+        [event] = d.store.rows("SELECT * FROM events WHERE kind = 'parent not set'")
+        self.assertIn("refused by the test", event["detail"])
+
+    def test_47_an_unclear_create_is_not_repeated(self):
+        self.down.add("worktree create")
+        d = self.started(ORCA_WORKTREE_ID="repo::/here")
+        self.assertEqual((len(self.called("worktree create")), self.stage(d, "DV-01")), (1, "needs_human"))
+
+    def test_47_a_refused_name_is_logged_and_the_task_goes_on(self):
+        self.refuse.add("worktree set")
+        d = self.started()
+        self.play(d, "DV-01")
+        d.tick()
+        self.assertEqual(self.roles(), ["coder", "reviewer"])
+        self.assertEqual(len(self.called("worktree create")), 1)
+        self.assertEqual(len(self.called("worktree set")), 2)
+        [event] = d.store.rows("SELECT * FROM events WHERE kind = 'role not shown'")
+        self.assertIn("refused by the test", event["detail"])
+
+    def test_47_an_unanswered_name_is_tried_again(self):
+        self.down.add("worktree show")
+        d = self.started()
+        d.tick()
+        self.down.clear()
+        d.tick()
+        d.tick()
+        self.assertEqual((self.shown(), len(self.called("worktree show"))), ("DV-01 · Coder", 3))
+
+    def test_48_a_restart_shows_the_running_role(self):
+        d = self.started()
+        self.commit(self.spec("DV-01").cwd)
+        self.report(self.spec("DV-01"))
+        self.refuse.add("worktree set")
+        d.tick()
+        self.assertEqual(self.shown(), "DV-01 · Coder")
+        d.close()
+        self.refuse.clear()
+        self.dispatcher().tick()
+        self.assertEqual((self.roles(), self.shown()), (["coder", "reviewer"], "DV-01 · Reviewer"))
+
 
 @unittest.skipIf(os.name == "nt", "the stub orca program is a shell script")
 class EndToEndTests(FlowCase):
@@ -1265,6 +1457,16 @@ class EndToEndTests(FlowCase):
         self.flow("resume", "DV-01")
         self.assertIn("DV-01  queued", self.flow("status"))
         self.until_ready()
+
+    def test_49_parent_and_role_through_a_stub_orca(self):
+        self.put(self.ready("DV-01"))
+        self.until_ready(dict(os.environ, ORCA_WORKTREE_ID="repo::/here"))
+        with open(os.path.join(self.stub, "state.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        [worktree] = data["worktrees"].values()
+        self.assertEqual((worktree["parent"], worktree["displayName"]), ("id:repo::/here", "DV-01 · Ready"))
+        self.assertEqual([args[args.index("--display-name") + 1] for args in data["sets"]],
+                         [f"DV-01 · {role}" for role in ("Coder", "Reviewer", "Simplifier", "Retest", "Ready")])
 
     def test_24_nothing_depends_on_engram(self):
         calls = os.path.join(self.dir, "engram-calls")

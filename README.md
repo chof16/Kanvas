@@ -271,6 +271,8 @@ An agent that waits for a person, for a permission or an answer, puts one notice
 
 The Planner never runs in your main clone. Each run gets a temporary worktree on a `kanvas-flow/planner/` branch, removed afterwards. If it holds changes or commits, or cannot be removed, it is kept and the task says so.
 
+In Orca, a task's worktree (and a Planner's temporary one) is a child of the worktree you started Kanvas Flow from, and its display name says which role is working: `VS-08 · Coder`, `VS-08 · Reviewer`, `VS-08 · Simplifier`, `VS-08 · Retest`, and `VS-08 · Ready` when it waits for you to accept it. The parent is the worktree, not the conversation in it. A worktree you renamed keeps your name, and its comment is left to the agents. If Orca refuses the parent or the name, the task runs anyway and the log says why. `parent_worktree` in `kanvas-flow.json` names another parent, as an absolute path or an Orca selector such as `branch:main`; `none` gives no parent, as does starting from outside Orca.
+
 Pull requests, CI and merging are not automated yet. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
 
 | Command | What it does |
@@ -287,7 +289,7 @@ Summaries stay private to their project unless its `kanvas-flow.json` sets `shar
 
 Runs, events and logs are kept in SQLite in your user state folder (`~/.local/state/kanvas-flow/` on Linux; `KANVAS_FLOW_HOME` changes it), never in the repository. Restarting it collects the agents already running and starts nothing twice.
 
-`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
+`kanvas-flow.json` in the repository, or `--config`, sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false), `parent_worktree` (where you start it) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
 
 ### Role skills
 

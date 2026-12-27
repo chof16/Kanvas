@@ -38,6 +38,8 @@ SUMMARY_REQUIRED = ("planner", "simplifier")
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
 ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
 AGENT_ROLES = ("planner", "coder", "reviewer", "simplifier")
+ROLE_NAMES = (*AGENT_ROLES, "retest", "ready")
+PARENT_SELECTORS = ("id:", "path:", "branch:", "name:", "issue:", "identity:", "folder:", "worktree:")
 
 LIST_HEADINGS = (("T", "tests to implement"), ("F", "flows to test"))
 ITEM_RE = re.compile(r"^ ?(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)$")
@@ -58,6 +60,7 @@ DEFAULTS = {
     "share_summaries": False,
     "skills_folder": "~/.agents/skills",
     "orca_command": "orca",
+    "parent_worktree": None,
     "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
 }
 
@@ -97,12 +100,37 @@ def load_config(path=None):
     folder = config["skills_folder"]
     if not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)):
         raise FlowError("'skills_folder' must be an absolute path, or one that starts with ~")
+    parent = config["parent_worktree"]
+    if parent is not None and not names_a_worktree(parent):
+        raise FlowError(f"'parent_worktree' in {path} must be 'none', an Orca worktree selector such as "
+                        "'branch:main' or 'path:/folder', or an absolute path")
     for role, settings in config["roles"].items():
         if not all(isinstance(value, str) for value in settings.values()):
             raise FlowError(f"Role {role}: every setting must be text")
         if settings["effort"] and not settings["model"]:
             raise FlowError(f"Role {role}: 'effort' needs a 'model'")
     return config
+
+
+def names_a_worktree(value):
+    if not isinstance(value, str):
+        return False
+    prefix = next((p for p in PARENT_SELECTORS if value.startswith(p)), None)
+    if prefix:
+        return len(value) > len(prefix)
+    return value == "none" or os.path.isabs(os.path.expanduser(value))
+
+
+def parent_selector(setting, started_from):
+    if setting == "none":
+        return None
+    if setting is None:
+        return f"id:{started_from}" if started_from else None
+    return setting if setting.startswith(PARENT_SELECTORS) else f"path:{os.path.expanduser(setting)}"
+
+
+def role_name(task_id, role):
+    return f"{task_id} · {role.title()}"
 
 
 def slugify(title, limit=40):
@@ -201,6 +229,12 @@ class Workspaces:
     def create(self, branch):
         raise NotImplementedError
 
+    def display_name(self, path):
+        return None
+
+    def rename(self, path, name):
+        raise NotImplementedError
+
 
 def orca_call(command, args, timeout=180):
     program = shutil.which(command)
@@ -222,13 +256,32 @@ def orca_call(command, args, timeout=180):
 
 
 class OrcaWorkspaces(Workspaces):
-    def __init__(self, repo, base_branch, call):
+    def __init__(self, repo, base_branch, call, parent_setting=None):
         super().__init__(repo, base_branch)
-        self.call = call
+        self.call, self.parent_setting = call, parent_setting
 
     def create(self, branch):
-        self.call(["worktree", "create", "--repo", f"path:{self.repo}", "--name", branch.replace("/", "-"),
-                   "--branch", branch, "--base-branch", self.base, "--no-parent"])
+        args = ["worktree", "create", "--repo", f"path:{self.repo}", "--name", branch.replace("/", "-"),
+                "--branch", branch, "--base-branch", self.base]
+        parent = parent_selector(self.parent_setting, os.environ.get("ORCA_WORKTREE_ID"))
+        refusal = None
+        if parent:
+            try:
+                self.call(args + ["--parent-worktree", parent])
+                return None
+            except Refused as e:
+                if git(self.repo, "for-each-ref", f"refs/heads/{branch}"):
+                    raise
+                refusal = f"Created without the parent {parent}: {e}"
+        self.call(args + ["--no-parent"])
+        return refusal
+
+    def display_name(self, path):
+        worktree = self.call(["worktree", "show", "--worktree", f"path:{path}"]).get("worktree") or {}
+        return worktree.get("displayName") or ""
+
+    def rename(self, path, name):
+        self.call(["worktree", "set", "--worktree", f"path:{path}", "--display-name", name])
 
     def remove(self, path):
         self.call(["worktree", "rm", "--worktree", f"path:{path}"])
@@ -473,6 +526,7 @@ class Dispatcher:
         self.config = self.checked(config)
         self.store = Store(state_dir)
         self.board = None
+        self.named = {}
         os.makedirs(self.summaries, exist_ok=True)
         self.published = False
 
@@ -519,6 +573,7 @@ class Dispatcher:
             self.event("config", "not reloaded", str(e))
             return
         self.workspaces.base = self.config["base_branch"]
+        self.workspaces.parent_setting = self.config["parent_worktree"]
         self.publish()
         self.event("config", "reloaded")
 
@@ -628,10 +683,38 @@ class Dispatcher:
             self.guard(task["id"], self.advance, task["id"])
         for task in list(self.board["tasks"]):
             self.guard(task["id"], self.plan, task["id"])
+        for place in self.working_places():
+            self.guard(place[0], self.show_role, place)
         for wait in self.store.rows("SELECT * FROM waits"):
             self.guard(wait["task_id"], self.close_stale_wait, wait["run_key"])
         for row in self.store.rows("SELECT * FROM scratch"):
             self.guard(row["task_id"], self.sweep_planner, row["run_key"])
+
+    def working_places(self):
+        runs = self.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')")
+        ready = self.store.rows("SELECT * FROM tasks WHERE stage = 'ready' AND worktree IS NOT NULL")
+        return ([(run["task_id"], run["cwd"], run["role"], run["key"]) for run in runs]
+                + [(row["task_id"], row["worktree"], "ready", "ready") for row in ready])
+
+    def show_role(self, place):
+        task_id, path, role, moment = place
+        if self.named.get(path) == moment or not os.path.isdir(path):
+            return
+        try:
+            current = self.workspaces.display_name(path)
+            wanted = role_name(task_id, role)
+            if current not in (None, wanted) and current in self.replaceable_names(task_id, path):
+                self.workspaces.rename(path, wanted)
+        except FlowError as e:
+            self.event(task_id, "role not shown", str(e), once=True)
+            if not isinstance(e, Refused):
+                return
+        self.named[path] = moment
+
+    def replaceable_names(self, task_id, path):
+        branch = git(path, "rev-parse", "--abbrev-ref", "HEAD")
+        automatic = ["", os.path.basename(path), branch, branch.replace("/", "-")]
+        return automatic + [role_name(task_id, role) for role in ROLE_NAMES]
 
     def guard(self, task_id, step, argument):
         try:
@@ -784,7 +867,7 @@ class Dispatcher:
             self.store.update("tasks", task_id, creating=1)
             problem = ""
             try:
-                self.workspaces.create(branch_name(task_id, self.board_task(task_id)["title"]))
+                self.create_worktree(task_id, branch_name(task_id, self.board_task(task_id)["title"]))
             except FlowError as e:
                 problem = str(e)
                 self.event(task_id, "error", problem)
@@ -793,6 +876,11 @@ class Dispatcher:
                 return self.ask_human(task_id, "Its worktree could not be created. " + problem[:500] +
                                       "\nCheck Orca, then reply to try again.")
         self.move(task_id, "code", worktree=found[0], branch=found[1], creating=0)
+
+    def create_worktree(self, task_id, branch):
+        refusal = self.workspaces.create(branch)
+        if refusal:
+            self.event(task_id, "parent not set", refusal)
 
     def planner_key(self, task):
         if task["state"] != "proposed" or str(task.get("by") or "").endswith("-planner"):
@@ -827,7 +915,7 @@ class Dispatcher:
         problem = "Creating it did not complete."
         if not path and not known:
             try:
-                self.workspaces.create(branch)
+                self.create_worktree(task_id, branch)
             except FlowError as e:
                 problem = str(e)
             path = self.workspaces.at(branch)
@@ -1256,7 +1344,7 @@ def build(args):
         return orca_call(command, arguments)
 
     runners = {"orca": OrcaRunner(call, command), "command": CommandRunner()}
-    workspaces = OrcaWorkspaces(repo, config["base_branch"], call)
+    workspaces = OrcaWorkspaces(repo, config["base_branch"], call, config["parent_worktree"])
     return Dispatcher(config, board, repo, state, workspaces, runners, config_path=path)
 
 
