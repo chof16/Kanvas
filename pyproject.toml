@@ -1,10 +1,11 @@
 [build-system]
-requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=24.1"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "kanvas-board"
-dynamic = ["version", "readme"]
+dynamic = ["version"]
+readme = "README.md"
 description = "A task board you share with your AI coding agents"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -23,9 +24,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/XMihura/Kanvas"
-Changelog = "https://github.com/XMihura/Kanvas/blob/main/CHANGELOG.md"
-Issues = "https://github.com/XMihura/Kanvas/issues"
+Homepage = "https://github.com/chof16/Kanvas"
+Changelog = "https://github.com/chof16/Kanvas/blob/main/CHANGELOG.md"
 
 [project.scripts]
 kanvas = "kanvas_board:main"
@@ -33,27 +33,6 @@ kanvas-board = "kanvas_board:main"
 
 [tool.hatch.version]
 path = "kanvas.py"
-
-# The README links to images and files in the repository by relative paths,
-# which PyPI cannot resolve; its PyPI copy points them at GitHub's main branch.
-[tool.hatch.metadata.hooks.fancy-pypi-readme]
-content-type = "text/markdown"
-
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
-path = "README.md"
-
-# PyPI pages stay light when the reader's system is dark, so they get the dark logo only.
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = '<source media="\(prefers-color-scheme: dark\)"[^>]*>\n'
-replacement = ''
-
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = '(\]\(|src=")img/'
-replacement = '\1https://raw.githubusercontent.com/XMihura/Kanvas/main/img/'
-
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = '\]\((?!https?://|#)'
-replacement = '](https://github.com/XMihura/Kanvas/blob/main/'
 
 # The wheel holds the same three files that `init` copies into a project,
 # side by side, so kanvas.py finds kanvas.html and SKILL.md next to itself.

@@ -41,6 +41,8 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 VERSION = "0.5.0"
 FORMAT = 1
 INSTALLED = __name__ == "kanvas_board"
+SOURCE = "git+https://github.com/chof16/Kanvas"
+UPDATE_COMMAND = f"uv tool install --force {SOURCE}"
 BOARD_FILE = "kanvas.json"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HTML_FILE = os.path.join(HERE, "kanvas.html")
@@ -148,7 +150,7 @@ def parse_board(text):
     if not isinstance(board, dict):
         raise KanvasError("Board must be a JSON object")
     if isinstance(board.get("kanvas"), int) and board["kanvas"] > FORMAT:
-        upgrade = "upgrade with `uv tool upgrade kanvas-board`" if INSTALLED else "upgrade kanvas.py"
+        upgrade = f"upgrade with `{UPDATE_COMMAND}`" if INSTALLED else "upgrade kanvas.py"
         raise KanvasError(f"Board was written by a newer version of Kanvas; {upgrade}")
     # Defaults follow JavaScript's truthiness and String(), as normalize() in kanvas.html does.
     board["title"] = _js_text(board.get("title"))
@@ -1041,7 +1043,7 @@ def kanvas_on_path():
 def command_line(rest=""):
     """The command to type to run Kanvas the way it was started, followed by `rest`."""
     if INSTALLED:
-        head = "kanvas" if kanvas_on_path() else "uvx kanvas-board"
+        head = "kanvas" if kanvas_on_path() else f"uvx --from {SOURCE} kanvas"
     else:
         script = sys.argv[0] or "kanvas.py"
         head = f'python "{script}"' if " " in script else f"python {script}"
@@ -1080,7 +1082,7 @@ def agent_copy_hint(board_path):
     if theirs < ours:
         return f"This project's agent copy is {m.group(1)}; run `{command_line('init')}` to update it to {VERSION}."
     return (f"This project's agent copy is {m.group(1)}, newer than your kanvas {VERSION}; "
-            "update it with `uv tool upgrade kanvas-board`.")
+            f"update it with `{UPDATE_COMMAND}`.")
 
 
 # ---------------------------------------------------------------------------
@@ -3679,7 +3681,7 @@ def service_command():
     """The command a login service runs: this Kanvas, serving the boards open last time."""
     if INSTALLED and f"{os.sep}archive-v" in sys.prefix:
         raise KanvasError("This kanvas runs from uvx's temporary cache, which a service cannot rely on. "
-                          "Install it with `uv tool install kanvas-board`, then run `kanvas service install`.")
+                          f"Install it with `{UPDATE_COMMAND}`, then run `kanvas service install`.")
     args = ["serve", "--saved", "--no-open"]
     if os.name == "nt":
         windowless = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")

@@ -18,6 +18,12 @@ CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
 LICENSE = re.compile(r"SPDX-License-Identifier|Copyright|Licensed under")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
+PUBLISHED_NAME = r"kanvas[-_.]board"
+FETCHING_COMMAND = re.compile(
+    r"\b(?:uvx|uv tool (?:install|upgrade|run)|pipx (?:install|upgrade|run)|pip3? install)\b(?=([^`;|&]*))")
+PUBLISHED_REQUIREMENT = re.compile(rf"[\"'(]*{PUBLISHED_NAME}(?![\w/-]|\.\w)", re.IGNORECASE)
+PUBLISHED_PAGE = re.compile(rf"pypi(?:\.python)?\.org/(?:project|p|pypi|simple)/{PUBLISHED_NAME}", re.IGNORECASE)
+ORIGINAL_PROJECT = "XMihura" + "/Kanvas"
 
 
 def banned_flags(text):
@@ -44,6 +50,24 @@ def comments(source):
 
 def inline_ranges(source):
     return [number for number, line in enumerate(source.splitlines(), 1) if INLINE_RANGE.search(line)]
+
+
+def asks_for_the_published_package(arguments):
+    words = arguments.replace("--from=", "--from ").split()
+    if "--from" in words:
+        words = words[:words.index("--from") + 2]
+    return any(PUBLISHED_REQUIREMENT.match(word) and words[at + 1:at + 2] != ["@"]
+               for at, word in enumerate(words))
+
+
+def published_package_uses(text):
+    return [number for number, line in enumerate(text.splitlines(), 1)
+            if PUBLISHED_PAGE.search(line)
+            or any(asks_for_the_published_package(command.group(1)) for command in FETCHING_COMMAND.finditer(line))]
+
+
+def original_project_mentions(text):
+    return [number for number, line in enumerate(text.splitlines(), 1) if ORIGINAL_PROJECT.lower() in line.lower()]
 
 
 def repository_files():
@@ -97,6 +121,33 @@ class LintCheckTests(unittest.TestCase):
             self.assertEqual(inline_ranges(source), [], source)
 
 
+    def test_each_way_to_get_the_published_package_is_caught(self):
+        name = "kanvas-" + "board"
+        for source in (f"uv tool install {name}", f"uv tool install --force {name}", f"uv tool upgrade {name}",
+                       f"uv tool install --python 3.8 {name}==0.5.0", f"uv tool run {name} init",
+                       f"uvx {name}", f"uvx {name} init", f"uvx {name}@latest serve", f"uvx --from {name} kanvas",
+                       f"uvx --from={name} kanvas", f"pipx install {name}", f"pipx upgrade {name}",
+                       f"pipx run {name}", f"pip install {name}", f"pip3 install -U '{name}>=0.5'",
+                       f"python -m pip install {name}.", f"uv pip install {name.replace('-', '_')}",
+                       f"run `uvx {name} init` to update it", f'head = "uvx {name}"',
+                       f"<code>uvx {name}</code>", f"https://pypi.org/project/{name}/", f"https://pypi.org/p/{name}"):
+            self.assertEqual(published_package_uses(f"first line\n{source}\n"), [2], source)
+        address = "git+https://github.com/chof16/Kanvas"
+        for source in (f"uv tool install --force {address}", f"uvx --from {address} kanvas init",
+                       f"uvx --from {address} {name} --version", f"pipx install --force {address}",
+                       f'pip install "{name} @ {address}"', "uv tool install --force dist/*.whl",
+                       f"pip install dist/{name.replace('-', '_')}-0.5.0-py3-none-any.whl",
+                       f"the `{name}` package, which `uvx` runs", f"{name} --version", f'{name} = "kanvas_board:main"',
+                       f"uv tool uninstall {name}"):
+            self.assertEqual(published_package_uses(source), [], source)
+
+    def test_a_mention_of_the_original_project_is_caught(self):
+        for source in (f"https://github.com/{ORIGINAL_PROJECT}", f"git@github.com:{ORIGINAL_PROJECT}.git",
+                       f"https://raw.githubusercontent.com/{ORIGINAL_PROJECT.lower()}/main/img/"):
+            self.assertEqual(original_project_mentions(f"first line\n{source}\n"), [2], source)
+        self.assertEqual(original_project_mentions("https://github.com/chof16/Kanvas\n"), [])
+
+
 class RepositoryLintTests(unittest.TestCase):
     def test_no_code_or_workflow_weakens_the_browser(self):
         names = code_files()
@@ -105,6 +156,14 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertNotIn("README.md", names)
         found = [f"{name}:{number}: {flag}" for name in names for number, flag in banned_flags(read(name))]
         self.assertEqual(found, [], "never turn the browser's sandbox or web security off")
+
+    def test_nobody_is_told_to_get_the_published_package(self):
+        found = [f"{name}:{number}" for name in repository_files() for number in published_package_uses(read(name))]
+        self.assertEqual(found, [], "people get Kanvas from this repository, not from the published package")
+
+    def test_the_original_project_is_credited_once_and_never_a_destination(self):
+        found = [(name, number) for name in repository_files() for number in original_project_mentions(read(name))]
+        self.assertEqual([name for name, _ in found], ["README.md"], f"one credit line, nothing else: {found}")
 
     def test_no_role_prompt_is_copied_into_the_repository(self):
         roles = ("planner", "coder", "reviewer", "simplifier")

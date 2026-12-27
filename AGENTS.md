@@ -12,7 +12,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
-| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, one place that looks up the shown card, and no git range built inline in the dispatcher (`revision_range` refuses an empty end) |
+| `tests/test_lint.py` | The lint step: no command or link that gets `kanvas-board` from PyPI, the original project only credited in the README, no flag that weakens the browser, no comments in the dispatcher's files, one place that looks up the shown card, and no git range built inline in the dispatcher (`revision_range` refuses an empty end) |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |
@@ -20,7 +20,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `tests/test_worktree.py` | Which board a git worktree, submodule or bare repository finds |
 | `tests/test_open.py` | Tests for `kanvas open`, with a stand-in `systemctl` and `tailscale`; they start no real service |
 | `tests/layout_stats.py`, `tests/fixtures/` | Graph clutter measurements and the boards they run on |
-| `pyproject.toml` | The `kanvas-board` package, which installs the `kanvas` command. Its version comes from `VERSION` in `kanvas.py`, and the `VERSION` file must match. hatchling and hatch-fancy-pypi-readme, which points the README's relative links at GitHub for PyPI, are needed only to build it |
+| `pyproject.toml` | The `kanvas-board` package, which installs the `kanvas` command. Its version comes from `VERSION` in `kanvas.py`, and the `VERSION` file must match. hatchling is needed only to build it |
 | `tests/check_installed.py` | Runs an installed `kanvas` command through `init`, subfolders, `export`, `serve` (with a second project joining it) and the project copy |
 
 ## Rules
@@ -75,7 +75,7 @@ Then exercise both views, the task panel, and live updates by running CLI comman
 
 ## Releasing
 
-Set the version in `kanvas.py` (`VERSION = "..."`) and in the `VERSION` file, then publish a GitHub release tagged `v` plus that version. `.github/workflows/release.yml` checks the tag, builds once, runs `tests/check_installed.py` on Linux, macOS and Windows, and uploads to PyPI through trusted publishing in the `pypi` environment. Test versions such as `0.4.0rc1` need a release marked as a pre-release, and final versions need one that is not; the workflow refuses a mismatch. Pull requests that change the workflow run it without the upload.
+No package is published. People install from the `main` branch of this repository with `uv tool install --force git+https://github.com/chof16/Kanvas`, so what is merged there is what they get. To release a new version, set it in `kanvas.py` (`VERSION = "..."`) and in the `VERSION` file: `status` and `serve` compare it with each project's copy.
 
 ## Cursor Cloud specific instructions
 
