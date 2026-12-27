@@ -7,7 +7,7 @@ compatibility: Requires Python 3.8 or later.
 
 # Kanvas
 
-The board is `kanvas.json` at the project root. Change it only through the CLI in `.agents/skills/kanvas/`; the CLI enforces the workflow and keeps the file valid:
+The board is `kanvas.json` at the project root; from a git worktree, the CLI uses the main checkout's. Change it only through the CLI in `.agents/skills/kanvas/`; the CLI enforces the workflow and keeps the file valid:
 
 ```bash
 python .agents/skills/kanvas/kanvas.py <command>
