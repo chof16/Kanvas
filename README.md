@@ -246,6 +246,8 @@ One Kanvas serves the boards of all your projects. The first `serve` starts it a
 
 Text arguments also accept `--stdin` and `--file PATH`, read as UTF-8 on every platform, which is the reliable way to pass multi-line or non-ASCII text from any shell. Notes and proposals are signed with `--as NAME` or the `KANVAS_AGENT` environment variable. The CLI finds `kanvas.json` in the current directory or any parent; `--board PATH` or `KANVAS_BOARD` point elsewhere.
 
+On a computer with Orca, `http://127.0.0.1:8765/<board>/api/activity` reports, as JSON, the agents running in the worktrees of the board's repository: each worktree's branch, linked pull request and board tasks, and each agent's state, current tool, last message and subagents. It reads `orca worktree ps`, at most once every 2 seconds, and changes nothing. Anyone who can open the board can read it, phones included, and the last message can quote a tool's output. Without Orca, or when it fails or takes more than 5 seconds, the answer is `"available": false` with the reason, and the board works as before.
+
 Writes take a short lock and replace the file atomically, so several agents and the browser can work at the same time without losing changes.
 
 ## Automation with Kanvas Flow
