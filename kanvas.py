@@ -2134,7 +2134,7 @@ def state_file():
 ORCA_ARGS = ("worktree", "ps", "--limit", "10000", "--json")
 ORCA_TIMEOUT = 5.0
 ORCA_MAX_AGE = 2.0
-WORKTREE_FIELDS = ("branch", "displayName", "linkedPR", "parentWorktreeId", "childWorktreeIds")
+WORKTREE_FIELDS = ("worktreeId", "branch", "displayName", "linkedPR", "parentWorktreeId", "childWorktreeIds")
 AGENT_FIELDS = ("paneKey", "parentPaneKey", "state", "stateStartedAt", "agentType", "taskTitle", "toolName",
                 "lastAssistantMessage")
 SUBAGENT_FIELDS = ("id", "state", "startedAt", "agentType")

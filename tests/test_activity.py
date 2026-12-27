@@ -61,7 +61,7 @@ class RowTests(unittest.TestCase):
         ), [])
         child = dict(AGENT, paneKey="tab:2", parentPaneKey="tab:1", subagents=[], children=[])
         self.assertEqual(out, {
-            "branch": "refs/heads/child", "displayName": "child", "linkedPR": pr, "parentWorktreeId": "r::/repo",
+            "worktreeId": "r::/repo/child", "branch": "refs/heads/child", "displayName": "child", "linkedPR": pr, "parentWorktreeId": "r::/repo",
             "childWorktreeIds": ["r::/x"], "tasks": [],
             "agents": [dict(AGENT, subagents=[SUBAGENT], children=[child])],
         })
@@ -160,6 +160,14 @@ class ActivityServerTests(TempBoard):
         self.assertEqual([w["tasks"] for w in out["worktrees"]], [[], ["DV-02"]])
         self.assertEqual(out["worktrees"][0]["agents"], [dict(AGENT, subagents=[], children=[])])
         self.assertEqual(self.calls(), ["worktree ps --limit 10000 --json"])
+
+    def test_reports_the_id_of_each_worktree_and_of_its_parent(self):
+        parent, child = f"repo::{self.repo}", f"repo::{self.child}"
+        self.answer([row(self.repo, worktreeId=parent, childWorktreeIds=[child], comment="not listed"),
+                     row(self.child, "refs/heads/child", worktreeId=child, parentWorktreeId=parent)])
+        out = self.activity()["worktrees"]
+        self.assertEqual([(w["worktreeId"], w["parentWorktreeId"]) for w in out], [(parent, None), (child, parent)])
+        self.assertNotIn("comment", out[0])
 
     def test_worktrees_of_another_repository_are_left_out(self):
         other = os.path.join(self.dir, "other")

@@ -311,6 +311,43 @@ button.yolo-go, button.yolo-go:hover { border: 0; color: var(--yolo-ink); font-w
 .icon.gtag, .ctx-menu :is(button, a.item) .icon.gtag { color: var(--g, var(--faint)); }
 .gtag svg { width: 13px; height: 13px; fill: color-mix(in srgb, var(--g, var(--faint)) 28%, transparent); }
 
+#agents { position: absolute; inset: 0; overflow-y: auto; padding: 14px; }
+#agents > * { max-width: 1100px; margin: 0 auto 12px; }
+.atask { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.atask h2 { margin: 0; font-size: 13.5px; }
+.atask-head { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 0; border: 0; background: none; font-weight: 650; text-align: left; }
+button.atask-head:hover { background: var(--surface-2); }
+.atask-head .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atree, .atree ul { list-style: none; margin: 0; padding: 0; }
+.atree ul { margin-left: 5px; padding-left: 11px; border-left: 1.5px solid var(--border); }
+.arow { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; min-width: 0; padding: 4px 0; font-size: 13px; }
+.arow > * { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arow.worktree { color: var(--muted); }
+.arow.worktree b { color: var(--text); font-weight: 600; }
+.amark { display: inline-flex; flex: none; align-items: center; gap: 6px; font-weight: 650; }
+.amark i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.a-blocked { --c: var(--danger); }
+.a-waiting { --c: var(--review); }
+.a-working { --c: var(--doing); }
+.a-done { --c: var(--done); }
+.a-idle, .a-unknown { --c: var(--blocked); }
+.a-blocked > .amark i { border-radius: 1px; }
+.a-waiting > .amark i { border-radius: 1px; transform: rotate(45deg) scale(.9); }
+.a-done > .amark i { background: none; border: 2.5px solid var(--c); }
+.a-idle > .amark i, .a-unknown > .amark i { background: none; border: 2px dashed var(--c); }
+.arow:is(.a-blocked, .a-waiting) { background: color-mix(in srgb, var(--c) 10%, transparent); border-radius: 6px; padding-inline: 6px; margin-inline: -6px; }
+.aage, .aby { color: var(--muted); font-variant-numeric: tabular-nums; }
+.atool { font: 12px var(--mono); padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); }
+.arow > .amsg { flex: 1 1 180px; color: var(--muted); }
+.anote { text-align: center; padding: 34px 12px; color: var(--muted); }
+.anote h2 { margin: 0 0 6px; font-size: 18px; color: var(--text); }
+.anote p { margin: 0; overflow-wrap: anywhere; }
+.acut { font-size: 12.5px; color: var(--muted); }
+.card-foot .cagents .cblocked { display: inline-flex; color: var(--danger); }
+@media (max-width: 640px), (pointer: coarse) {
+  button.atask-head { min-height: 40px; }
+}
+
 /* Detail panel */
 #panel { width: 430px; flex: none; border-right: 1px solid var(--border); background: var(--surface); overflow-y: auto; z-index: 4; }
 #panel:focus { outline: none; }
@@ -645,6 +682,18 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
 @media (max-width: 1250px) {
   .yolo-chip .lbl, #download .lbl { display: none; }
 }
+@media (min-width: 1151px) and (max-width: 1999px) {
+  header.top:has(#view-agents:not([hidden])) .seg .lbl { display: none; }
+  header.top:has(#view-agents:not([hidden])) .seg > button { padding: 0 4px; }
+}
+@media (min-width: 1151px) and (max-width: 1680px) {
+  header.top:has(#view-agents:not([hidden])) .search input { width: 130px; padding-right: 8px; }
+  header.top:has(#view-agents:not([hidden])) .search kbd { display: none; }
+}
+@media (min-width: 1151px) and (max-width: 1680px) and (pointer: coarse) {
+  header.top:has(#view-agents:not([hidden])) #display .icon:last-child { display: none; }
+  header.top:has(#view-agents:not([hidden])) .search input { width: 112px; }
+}
 @media (max-width: 1200px) {
   #new-task .lbl { display: none; }
   #new-task { padding: 0 7px; }
@@ -809,6 +858,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
     <div class="seg track" role="group" aria-label="View">
       <button id="view-graph" data-icon="graph" data-tip="Dependency graph" data-key="G" aria-label="Graph"><span class="lbl">Graph</span></button>
       <button id="view-board" data-icon="columns" data-tip="Board by state" data-key="B" aria-label="Board"><span class="lbl">Board</span></button>
+      <button id="view-agents" data-icon="agents" data-tip="Agents running now" aria-label="Agents" hidden><span class="lbl">Agents</span></button>
     </div>
     <button id="display" data-icon="sliders" data-tip="Direction, card order, finished tasks and theme" aria-haspopup="dialog" aria-expanded="false" aria-label="Display options"><span class="lbl">Display</span></button>
     <button id="inbox" aria-haspopup="dialog" aria-expanded="false" hidden></button>
@@ -856,6 +906,7 @@ dialog.dlg[open]:has(> form > .help) { display: flex; flex-direction: column; }
     <div class="empty" id="graph-empty" hidden></div>
   </section>
   <section class="view" id="board-view" hidden><nav id="col-tabs" class="track" aria-label="Columns"></nav><div id="kanban"></div></section>
+  <section class="view" id="agents-view" hidden aria-label="Agents"><div id="agents"></div></section>
 </main>
 <div id="welcome" hidden></div>
 <div id="toasts" aria-live="polite"></div>
@@ -933,6 +984,9 @@ const ICONS = {
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5" fill="currentColor" stroke="none"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
+  agents: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M9.5 16.5h5"/>',
+  alert: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4M12 17h.01"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-7 4-11 7"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
 };
 
@@ -1315,6 +1369,112 @@ function boardOrder(b) {
 function nextReview(b, id, shown) {
   const all = boardOrder(b), at = all.findIndex((t) => same(t.id, id));
   return [...all.slice(at + 1), ...all.slice(0, at + 1)].find((t) => t.state === "review" && !same(t.id, id) && shown(t)) || null;
+}
+
+const AGENT_STATE = { blocked: "Blocked", waiting: "Waiting for you", working: "Working", done: "Done", idle: "Idle", unknown: "Unknown" };
+const agentState = (state) => (Object.prototype.hasOwnProperty.call(AGENT_STATE, state) ? state : "unknown");
+const needsYou = (state) => state === "blocked" || state === "waiting";
+const agentRank = (state) => (needsYou(state) ? 0 : state === "working" ? 1 : 2);
+const FLOW_ACTOR = "kanvas-flow";
+const ROLE_NAME = /^(\S+) · ([A-Za-z]+)$/;
+
+function worktreeRole(w) {
+  const match = ROLE_NAME.exec(w.displayName || "");
+  return match && w.tasks.includes(match[1]) ? match[2] : null;
+}
+
+const worktreeName = (w) => w.displayName || String(w.branch || "").replace("refs/heads/", "") || "worktree";
+
+function listedAgents(worktrees) {
+  const byPane = new Map(), nested = [];
+  const add = (agent, worktree, nestedUnder) => {
+    const pane = agent.paneKey || `${worktree}:${byPane.size}`;
+    if (!byPane.has(pane)) byPane.set(pane, { pane, agent, worktree, parent: agent.parentPaneKey || nestedUnder });
+    for (const child of agent.children || []) nested.push([child, worktree, pane]);
+  };
+  worktrees.forEach((w, i) => { for (const agent of w.agents) add(agent, i, null); });
+  for (let i = 0; i < nested.length; i++) add(...nested[i]);
+  return byPane;
+}
+
+function forestParents(keys, wanted) {
+  const parent = new Map();
+  const isUnder = (k, top) => { for (; k !== undefined; k = parent.get(k)) if (k === top) return true; return false; };
+  for (const k of keys) {
+    const p = wanted(k);
+    if (p !== undefined && !isUnder(p, k)) parent.set(k, p);
+  }
+  return parent;
+}
+
+function agentCounts(worktrees) {
+  const counts = new Map();
+  for (const { agent, worktree } of listedAgents(worktrees).values()) {
+    const states = [agent, ...(agent.subagents || [])].map((a) => a.state);
+    for (const id of worktrees[worktree].tasks) {
+      const c = counts.get(key(id)) || { working: 0, blocked: 0 };
+      c.working += states.filter((x) => x === "working").length;
+      c.blocked += states.filter(needsYou).length;
+      counts.set(key(id), c);
+    }
+  }
+  return counts;
+}
+
+function agentTree(worktrees, b) {
+  const byPane = listedAgents(worktrees), panes = [...byPane.keys()].sort();
+  const bossOf = forestParents(panes, (pane) => (byPane.has(byPane.get(pane).parent) ? byPane.get(pane).parent : undefined));
+  const byId = new Map(worktrees.map((w, i) => [w.worktreeId, i]).filter(([id]) => id));
+  const indexes = worktrees.map((w, i) => i);
+  const parentTree = (i) => { const p = byId.get(worktrees[i].parentWorktreeId); return p === i ? undefined : p; };
+  const anchorOf = (i) => {
+    const parent = parentTree(i);
+    const bosses = panes.filter((p) => byPane.get(p).worktree === i).map((p) => bossOf.get(p))
+      .filter((p) => p !== undefined && byPane.get(p).worktree !== i);
+    const boss = parent === undefined ? bosses[0] : bosses.find((p) => byPane.get(p).worktree === parent);
+    if (boss !== undefined) return { pane: boss, worktree: byPane.get(boss).worktree };
+    return parent === undefined ? undefined : { worktree: parent };
+  };
+  const anchors = indexes.map(anchorOf);
+  const above = forestParents(indexes, (i) => anchors[i]?.worktree);
+  const anchored = (worktree, pane) => indexes.filter((i) => above.has(i) && anchors[i].worktree === worktree && anchors[i].pane === pane);
+  const byFlow = (w) => b.tasks.some((t) => w.tasks.includes(t.id) && startedBy(t) === FLOW_ACTOR);
+  const label = (pane) => { const boss = byPane.get(pane); return worktreeRole(worktrees[boss.worktree]) || boss.agent.agentType || "an agent"; };
+  const ordered = (nodes) => nodes.filter(Boolean).sort((x, y) => x.rank - y.rank || x.name.localeCompare(y.name) || x.key.localeCompare(y.key));
+  const node = (fields, ownRank, children) => ({ ...fields, children, rank: Math.min(ownRank, ...children.map((c) => c.rank)) });
+  const subagentNode = (pane) => (sub, i) => {
+    const state = agentState(sub.state), name = sub.agentType || "agent";
+    return node({ kind: "subagent", key: `s:${pane}:${sub.id ?? i}`, name, state, since: sub.startedAt }, agentRank(state), []);
+  };
+  const agentNode = (pane) => {
+    const { agent, worktree } = byPane.get(pane), w = worktrees[worktree], boss = bossOf.get(pane);
+    const elsewhere = boss !== undefined && byPane.get(boss).worktree !== worktree;
+    const startedByName = boss === undefined ? (byFlow(w) ? "Kanvas Flow" : null)
+      : elsewhere ? `${label(boss)} in ${worktreeName(worktrees[byPane.get(boss).worktree])}` : label(boss);
+    const state = agentState(agent.state), role = boss === undefined || elsewhere ? worktreeRole(w) : null;
+    return node({ kind: "agent", key: `a:${pane}`, name: role || agent.agentType || "agent", state, since: agent.stateStartedAt, agent, role, startedBy: startedByName },
+      agentRank(state), ordered([
+        ...(agent.subagents || []).map(subagentNode(pane)),
+        ...panes.filter((p) => bossOf.get(p) === pane && byPane.get(p).worktree === worktree).map(agentNode),
+        ...anchored(worktree, pane).map(worktreeNode),
+      ]));
+  };
+  function worktreeNode(i) {
+    const w = worktrees[i];
+    const roots = panes.filter((p) => byPane.get(p).worktree === i && (!bossOf.has(p) || byPane.get(bossOf.get(p)).worktree !== i));
+    const children = ordered([...roots.map(agentNode), ...anchored(i, undefined).map(worktreeNode)]);
+    if (!children.length) return null;
+    return node({ kind: "worktree", key: `w:${w.worktreeId || i}`, name: worktreeName(w), branch: String(w.branch || "").replace("refs/heads/", ""), tasks: w.tasks }, 3, children);
+  }
+  const isLinked = (i, t) => worktrees[i].tasks.includes(t.id);
+  const coveredBy = (i, t) => { for (let p = above.get(i); p !== undefined; p = above.get(p)) if (isLinked(p, t)) return true; return false; };
+  const section = (task, roots) => {
+    const nodes = ordered(roots.map(worktreeNode));
+    return nodes.length ? { task, nodes, rank: nodes[0].rank } : null;
+  };
+  const sections = boardOrder(b).map((t) => section(t, indexes.filter((i) => isLinked(i, t) && !coveredBy(i, t))));
+  sections.push(section(null, indexes.filter((i) => !above.has(i) && !b.tasks.some((t) => isLinked(i, t)))));
+  return sections.filter(Boolean).sort((x, y) => x.rank - y.rank);
 }
 
 // ---------------------------------------------------------------------------
@@ -2209,6 +2369,7 @@ function snapshotStore(el) {
 async function open(s) {
   const b = await s.load();
   store = s;
+  ui.view = usableView(ui.view);
   confirmed = b;
   setBoard(clone(b));
   edits.undo = [];
@@ -2654,9 +2815,11 @@ function render() {
   renderProblems();
   $("#graph-view").hidden = ui.view !== "graph";
   $("#board-view").hidden = ui.view !== "board";
+  $("#agents-view").hidden = ui.view !== "agents";
   renderPanel();
   if (ui.view === "graph") renderGraph();
-  else renderKanban();
+  else if (ui.view === "board") renderKanban();
+  else renderAgents();
   if (picking) applyPick();
   applyMulti();
   // The board view draws its cards anew, and the focus moves to the new card.
@@ -2755,7 +2918,8 @@ function renderHeader() {
     chip.setAttribute("aria-label", `${what}: ${tasks} without approval`);
     chip.onclick = () => { const i = ends.findIndex((t) => same(t.id, ui.selected)); select(ends[(i + 1) % ends.length].id); };
   }
-  for (const v of ["graph", "board"]) {
+  $("#view-agents").hidden = !servesAgents();
+  for (const v of ["graph", "board", "agents"]) {
     const btn = $(`#view-${v}`);
     btn.classList.toggle("on", ui.view === v);
     btn.setAttribute("aria-pressed", ui.view === v ? "true" : "false");
@@ -2816,7 +2980,7 @@ function cardFoot(t) {
   } else {
     left = h("span", { class: "grow" });
   }
-  return h("div", { class: "card-foot" }, left, notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
+  return h("div", { class: "card-foot" }, left, agentsTag(t), notes ? h("span", { title: `${notes} note${notes > 1 ? "s" : ""}` }, icon("note"), ` ${notes}`) : null);
 }
 
 const isYoloTarget = (t) => yoloActive(t) && same(yoloVia(t), t.id);
@@ -2843,7 +3007,7 @@ function fillCard(el, t) {
   el.className = `card s-${vs}${asking ? " asking" : ""}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}${isYoloTarget(t) ? " yolo" : isYoloStop(t) ? " yolo-stop" : ""}${["enter", "flash", "moving", "zap"].filter((c) => el.classList.contains(c)).map((c) => ` ${c}`).join("")}`;
   el.dataset.id = t.id;
   el.setAttribute("role", "option");
-  el.setAttribute("aria-label", cardLabel(t, vs, unmet(t)));
+  el.setAttribute("aria-label", cardName(t));
   el.replaceChildren(...compact(
     h("div", { class: "card-head" }, h("span", { class: "cid" }, t.id), h("span", { class: "head-end" }, yoloTag(t), h("span", { class: "badge" }, asking ? "Waiting for you" : LABEL[vs]))),
     h("div", { class: "card-title", title: t.title }, t.title),
@@ -3620,7 +3784,7 @@ function kanbanCard(t) {
   const vs = vstate(t), g = groupOf(t), asking = !!openQuestion(t);
   const el = h("div", {
     class: `kcard s-${vs}${asking ? " asking" : ""}${same(ui.selected, t.id) ? " sel" : ""}${multi.has(key(t.id)) ? " multi-on" : ""}`, "data-id": t.id, draggable: store.readOnly ? null : "true",
-    role: "option", "aria-label": cardLabel(t, vs, unmet(t)),
+    role: "option", "aria-label": cardName(t),
     onclick: (e) => (picking ? pickToggle(t.id) : multiClick(e) ? toggleMulti(t.id) : select(t.id)),
   },
   h("div", { class: "card-head" }, h("span", { class: "cid" }, t.id), h("span", { class: "head-end" }, yoloTag(t),
@@ -5083,7 +5247,7 @@ function displayMenu() {
     const graph = ui.view === "graph", manual = prefs.arrange === "manual";
     node.replaceChildren(...compact(
       // Phones have no room for the view switch in the header.
-      phone.matches && row("View", ["G", "B"], seg("View", [["graph", "Graph", "graph"], ["board", "Board", "columns"]], ui.view, (v) => { setView(v); fill(); })),
+      phone.matches && row("View", ["G", "B"], seg("View", [["graph", "Graph", "graph"], ["board", "Board", "columns"], ...(servesAgents() ? [["agents", "Agents", "agents"]] : [])], ui.view, (v) => { setView(v); fill(); })),
       graph && h("div", { class: "d-head" }, "Graph"),
       graph && row("Direction", ["L"], seg("Direction", [["horizontal", "Left to right", "right"], ["vertical", "Top to bottom", "down"]], prefs.orient === "vertical" ? "vertical" : "horizontal", toggleOrient)),
       // Phones have no room for the spacing slider in the zoom bar.
@@ -5553,6 +5717,126 @@ function download() {
   setSync("ok");
 }
 
+const ACTIVITY_MS = 2000, ACTIVITY_WATCHED_MS = 400, ACTIVITY_TIMEOUT_MS = 10000;
+let activity = null, activityText = "", activityTimer = 0, activityBusy = false;
+let countsByTask = new Map();
+
+const servesAgents = () => store?.kind === "server";
+const usableView = (v) => (v !== "agents" || servesAgents() ? v : phone.matches ? "board" : "graph");
+const agentCountOf = (t) => { const c = countsByTask.get(key(t.id)); return c && (c.working || c.blocked) ? c : null; };
+const agentsSummary = (c) => compact(`${c.working} agent${c.working === 1 ? "" : "s"} working`, c.blocked ? `${c.blocked} blocked or waiting for you` : null).join(", ");
+
+function cardName(t) {
+  const running = agentCountOf(t);
+  return compact(cardLabel(t, vstate(t), unmet(t)), running ? agentsSummary(running) : null).join(", ");
+}
+
+function agentsTag(t) {
+  const c = agentCountOf(t);
+  return c && h("span", { class: "cagents", title: agentsSummary(c) }, icon("agents"), String(c.working),
+    c.blocked ? h("span", { class: "cblocked" }, icon("alert")) : null);
+}
+
+async function readActivity() {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), ACTIVITY_TIMEOUT_MS);
+  try {
+    const r = await fetch("api/activity", { cache: "no-store", signal: stop.signal });
+    if (!r.ok) return { available: false, reason: r.status === 404 ? "This board was closed in Kanvas" : `Kanvas answered ${r.status}` };
+    return await r.json();
+  } catch (e) {
+    return { available: false, reason: "Kanvas stopped running or cannot be reached" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pollActivity() {
+  if (activityBusy || !servesAgents()) return;
+  activityBusy = true;
+  clearTimeout(activityTimer);
+  try {
+    if (document.visibilityState === "visible") showActivity(await readActivity());
+  } finally {
+    activityBusy = false;
+    activityTimer = setTimeout(pollActivity, ui.view === "agents" ? ACTIVITY_WATCHED_MS : ACTIVITY_MS);
+  }
+}
+
+function showActivity(next) {
+  const text = JSON.stringify(next);
+  if (text !== activityText) {
+    activity = next;
+    activityText = text;
+    countsByTask = next.available ? agentCounts(next.worktrees) : new Map();
+    refreshCardAgents();
+    if (ui.view === "agents") renderAgents();
+  }
+  for (const el of document.querySelectorAll("#agents .aage")) el.textContent = elapsed(+el.dataset.since);
+}
+
+function refreshCardAgents() {
+  for (const el of [...cardEls.values(), ...document.querySelectorAll("#kanban .kcard")]) {
+    const t = get(el.dataset.id);
+    if (!t) continue;
+    el.querySelector(".card-foot")?.replaceWith(cardFoot(t));
+    el.setAttribute("aria-label", cardName(t));
+  }
+}
+
+function elapsed(since) {
+  if (!since) return "";
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+function agentRow(n) {
+  if (n.kind === "worktree") {
+    return h("div", { class: "arow worktree" }, icon("branch"), h("b", { title: n.name }, n.name),
+      n.branch && n.branch !== n.name ? h("span", { title: n.branch }, n.branch) : null,
+      n.tasks.length ? h("span", { class: "cid" }, n.tasks.join(", ")) : null);
+  }
+  const sub = n.kind === "subagent", a = n.agent;
+  const who = sub ? `${n.name} subagent` : compact(n.role, a.agentType || "agent").join(" · ");
+  return h("div", { class: `arow a-${n.state}` },
+    h("span", { class: "amark" }, h("i", { "aria-hidden": "true" }), AGENT_STATE[n.state]),
+    h("span", { class: "aage", "data-since": n.since, title: "Time in this state" }, elapsed(n.since)),
+    h("span", { class: "awho", title: sub ? null : a.taskTitle }, who),
+    n.startedBy ? h("span", { class: "aby" }, `started by ${n.startedBy}`) : null,
+    a?.toolName && agentRank(n.state) < agentRank("done") ? h("code", { class: "atool", title: "Tool in use" }, a.toolName) : null,
+    a?.lastAssistantMessage ? h("span", { class: "amsg", title: a.lastAssistantMessage }, a.lastAssistantMessage) : null);
+}
+
+const agentItem = (n) => h("li", { "data-key": n.key }, agentRow(n), n.children.length ? h("ul", {}, n.children.map(agentItem)) : null);
+
+function agentSection({ task, nodes }) {
+  const head = task
+    ? h("button", { class: "atask-head", "data-focus": task.id, onclick: () => select(task.id) },
+      h("span", { class: "cid" }, task.id), h("span", { class: "t" }, task.title), h("span", { class: `badge s-${vstate(task)}` }, LABEL[vstate(task)]))
+    : h("span", { class: "atask-head" }, "Not linked to a task");
+  return h("section", { class: "atask", "data-task": task ? task.id : "" }, h("h2", {}, head), h("ul", { class: "atree" }, nodes.map(agentItem)));
+}
+
+const agentsNote = (title, detail) => h("div", { class: "anote" }, h("h2", {}, title), detail ? h("p", {}, detail) : null);
+
+function agentsContent() {
+  if (!activity) return [agentsNote("Reading the agents…")];
+  if (!activity.available) return [agentsNote("Agents are not available", activity.reason)];
+  const sections = agentTree(activity.worktrees, board);
+  return compact(
+    activity.truncated ? h("p", { class: "acut" }, "Orca cut its list of worktrees short, so some agents may be missing.") : null,
+    sections.length ? sections.map(agentSection) : agentsNote("No agents are running", "Agents in the Orca worktrees of this repository show here."));
+}
+
+function renderAgents() {
+  const box = $("#agents");
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  box.replaceChildren(...agentsContent());
+  if (focused) box.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
 // ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
@@ -5749,6 +6033,7 @@ function setupChrome() {
   setupImages();
   $("#view-graph").onclick = () => setView("graph");
   $("#view-board").onclick = () => setView("board");
+  $("#view-agents").onclick = () => setView("agents");
   phone.addEventListener("change", () => { if (board && !picking && ui.view !== prefs[viewPref()]) setView(prefs[viewPref()], false); });
   // Phone keyboards shrink only the visual viewport, so dialogs size themselves to it.
   const vv = window.visualViewport;
@@ -5825,7 +6110,7 @@ function setupChrome() {
       switchBoard(e.key === "ArrowRight" ? 1 : -1);
       return;
     }
-    if (e.key.startsWith("Arrow") && !e.shiftKey) {
+    if (e.key.startsWith("Arrow") && !e.shiftKey && ui.view !== "agents") {
       if (!picking && !menuEl) { e.preventDefault(); moveSelection(e.key); }
       return;
     }
@@ -5895,10 +6180,12 @@ function taskKey(key) {
 }
 
 // With remember off, the view changes for now and the next visit opens the one chosen before.
-function setView(v, remember = true) {  ui.view = v;
+function setView(v, remember = true) {
+  ui.view = usableView(v);
   if (remember) { prefs[viewPref()] = v; savePrefs(); }
   render();
   if (v === "graph" && !fitted) fit(false);
+  if (v === "agents") pollActivity();
 }
 
 function toggleOrient() {
@@ -5997,6 +6284,7 @@ async function boot() {
   }
   if (!store) showWelcome();
   poll();
+  pollActivity();
   refreshBoards().then(watchOthers);
   setInterval(() => { if (document.visibilityState === "visible") refreshBoards(); }, 5000);
   addEventListener("focus", refreshBoards);}
