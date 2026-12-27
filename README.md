@@ -352,6 +352,56 @@ With `"pull_requests": true`, marking a task done after its retest passed pushes
 - If the push or GitHub refuses, a note gives the reason and the branch stays as it is. Restart the dispatcher or run `resume ID` to try again. An existing pull request for the branch is reused.
 - A task that YOLO marks done gets none. To publish it, move it back to Review and mark it done yourself. Tasks already done when you turn the setting on get none either.
 
+### See what an agent did
+
+`status`, `logs` and `resume` need to know the board: set `KANVAS_BOARD` to its absolute path, or put `--board /absolute/path/to/kanvas.json` before the command. The output below comes from a run with stand-in agents, with the home folder shown as `/home/you`; a real agent prints much more.
+
+`status` is the dispatcher's own, not the board's `kanvas status`:
+
+```bash
+python kanvas_flow.py status
+```
+
+```
+State: /home/you/.local/state/kanvas-flow/drone-20c9a91d0d
+TR-02  review  loops 0  tarea/TR-02-train-the-first-policy
+running: TR-02 reviewer (claude)
+12-25 12:25  TR-02  stage worktree
+12-25 12:25  TR-02  stage code
+12-25 12:25  TR-02  coder starting
+12-25 12:25  TR-02  stage review
+12-25 12:25  TR-02  coder succeeded
+12-25 12:25  TR-02  reviewer starting
+```
+
+It shows what the dispatcher last recorded: each task with its stage, loop count and branch, the runs still open, and the last 15 events. It does not say whether `run` is alive: a `running:` line stays there when nothing is watching. Nor does it say why a task stopped. For `needs_human`, the question is on the task on the board; for `held`, the reason is printed only in the `run` terminal.
+
+`logs` shows what a task's agents printed:
+
+```bash
+python kanvas_flow.py logs TR-02
+```
+
+```
+--- TR-02:coder:2026-10-24T16:05:00Z:1
+Added a note to TR-02 (2 notes)
+coder for TR-02: ok
+```
+
+A run's output is there only once the run finishes, and only its last 20,000 characters. A running agent's output is not there yet, a cancelled run (the task was held or sent back) leaves none, and an unknown ID prints nothing.
+
+`resume` lets a stopped task try again:
+
+```bash
+python kanvas_flow.py resume TR-02
+```
+
+```
+TR-02: stage queued
+```
+
+It works only on a task at `held` or `needs_human`, and resets its loop count. The work starts at the next `run` pass. On any other task it fails, with a message such as `Error: TR-02 is at stage 'review'; only a stopped task can be resumed` or `Error: XX-99 is not tracked`.
+
 ### Role skills
 
 The four role prompts are not in this repository. The dispatcher reads them from your skills folder, so all your projects share them. Before the first run, write these:
