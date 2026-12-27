@@ -186,6 +186,33 @@ class ChangeListTests(RepositoryBoard):
         shutil.rmtree(self.work)
         self.assertEqual(self.worktrees(), [])
 
+    def plain_board(self):
+        folder = os.path.join(self.dir, "plain")
+        os.mkdir(folder)
+        path = os.path.join(folder, "kanvas.json")
+        write_board(path, self.initial_board())
+        self.server.add_board(path)
+        ceiling = mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.realpath(self.dir),
+                                               "LANGUAGE": "es", "LANG": "es_ES.UTF-8", "LC_ALL": "es_ES.UTF-8"})
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
+        return folder
+
+    def test_a_board_outside_a_repository_has_no_worktrees_and_no_error(self):
+        self.plain_board()
+        for task in ("DV-01", "DV-02"):
+            status, _, body = request(self, "GET", f"/plain/api/changes?task={task}")
+            self.assertEqual((status, json.loads(body)), (200, {"available": True, "worktrees": []}), task)
+        status, _, body = request(self, "GET", "/plain/api/diff?task=DV-02&worktree=0&path=kept.txt")
+        self.assertEqual(status, 404, body)
+
+    def test_other_git_failures_on_the_board_folder_are_still_reported(self):
+        folder = self.plain_board()
+        self.write(".git", f"gitdir: {os.path.join(self.dir, 'gone')}\n", folder)
+        status, _, body = request(self, "GET", "/plain/api/changes?task=DV-02")
+        self.assertEqual((status, json.loads(body)),
+                         (200, {"available": False, "reason": "git worktree failed with exit code 128"}))
+
     def test_a_removed_worktree_folder_inside_the_repository_shows_nothing(self):
         inside = os.path.join(self.repo, "trees", "inside")
         self.add_worktree(inside, "tarea/DV-03-inside")

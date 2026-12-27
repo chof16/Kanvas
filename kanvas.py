@@ -2253,9 +2253,14 @@ CHANGE_LIMIT = 500
 CHANGE_STATUSES = {"A": "added", "D": "deleted", "R": "renamed", "T": "type changed"}
 PR_FIELDS = ("number", "title", "state", "url", "checksStatus", "checksSummary")
 OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+OUTSIDE_REPOSITORY = b"not a git repository (or any"
 
 
 class GitError(Exception):
+    pass
+
+
+class OutsideRepository(GitError):
     pass
 
 
@@ -2271,21 +2276,24 @@ def git_bytes(folder, *args, index=None, objects=None, stdin=b"", limit=-1):
         raise GitError("git is not installed or not on the PATH")
     env = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARS}
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LC_ALL"] = "C"
     if index:
         env["GIT_INDEX_FILE"] = index
     if objects:
         env["GIT_OBJECT_DIRECTORY"] = objects
     command = [exe, "--literal-pathspecs", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", "-C", folder]
-    with tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
         try:
-            proc = subprocess.run([*command, *args], input=stdin, stdout=out, stderr=subprocess.DEVNULL, env=env,
+            proc = subprocess.run([*command, *args], input=stdin, stdout=out, stderr=errors, env=env,
                                   timeout=GIT_TIMEOUT)
         except subprocess.TimeoutExpired:
             raise GitError(f"git took more than {GIT_TIMEOUT:g} s")
         except OSError as e:
             raise GitError(f"git could not be run: {e.strerror}")
         if proc.returncode:
-            raise GitError(f"git {args[0]} failed with exit code {proc.returncode}")
+            errors.seek(0)
+            kind = OutsideRepository if OUTSIDE_REPOSITORY in errors.read() else GitError
+            raise kind(f"git {args[0]} failed with exit code {proc.returncode}")
         out.seek(0)
         return out.read(limit)
 
@@ -2386,7 +2394,10 @@ def change_list(folder, index, merge_base):
 
 
 def listed_worktrees(folder):
-    output = os.fsdecode(git_bytes(folder, "worktree", "list", "--porcelain"))
+    try:
+        output = os.fsdecode(git_bytes(folder, "worktree", "list", "--porcelain"))
+    except OutsideRepository:
+        return
     for block in output.replace("\r\n", "\n").split("\n\n"):
         fields = dict(line.partition(" ")[::2] for line in block.splitlines())
         path = fields.get("worktree")
