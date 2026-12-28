@@ -120,7 +120,6 @@ class LintCheckTests(unittest.TestCase):
         for source in ('revision_range(since, until)', 'f"{text[:50]}..."', '"..".join((since, until))'):
             self.assertEqual(inline_ranges(source), [], source)
 
-
     def test_each_way_to_get_the_published_package_is_caught(self):
         name = "kanvas-" + "board"
         for source in (f"uv tool install {name}", f"uv tool install --force {name}", f"uv tool upgrade {name}",
