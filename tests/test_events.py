@@ -14,7 +14,8 @@ import test_activity
 import test_browser
 from test_activity import row
 from test_agents import agent, sub, worktree
-from test_kanvas import TempBoard, kanvas, write_board
+from test_kanvas import TempBoard, write_board
+from kanvas_board import agent_events, board_files, board_server, orca_activity
 
 request = test_activity.request
 
@@ -30,7 +31,7 @@ class AgentEventTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="kanvas-events-")
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
-        self.log = kanvas.AgentLog(os.path.join(self.dir, "events.json"), "kanvas.json")
+        self.log = agent_events.AgentLog(os.path.join(self.dir, "events.json"), "kanvas.json")
 
     def see(self, *agents, truncated=False):
         return self.news(activity(worktree("one", agents, ["DV-01"]), truncated=truncated))
@@ -153,13 +154,14 @@ class EventServerTests(TempBoard):
         return row(repo, agents=[dict(test_activity.AGENT, paneKey=pane, state=state) for pane in panes])
 
     def quicken(self):
-        for name, value in (("ORCA_MAX_AGE", 0), ("RECORD_EVERY", 0.2), ("RECORD_TICK", 0.05)):
-            patch = mock.patch.object(kanvas, name, value)
+        for module, name, value in ((orca_activity, "ORCA_MAX_AGE", 0), (agent_events, "RECORD_EVERY", 0.2),
+                                    (agent_events, "RECORD_TICK", 0.05)):
+            patch = mock.patch.object(module, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
     def start(self):
-        server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         self.port = server.server_address[1]
         server.record_events()
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -200,7 +202,7 @@ class EventServerTests(TempBoard):
         return [(e["kind"], e["name"]) for log in self.stored() for e in log["events"]]
 
     def events(self, name=None, after=0):
-        status, _, body = request(self, "GET", f"/{name or kanvas.board_name(self.path)}/api/events?after={after}")
+        status, _, body = request(self, "GET", f"/{name or board_files.board_name(self.path)}/api/events?after={after}")
         self.assertEqual(status, 200)
         return json.loads(body)
 
@@ -291,7 +293,7 @@ class EventServerTests(TempBoard):
                 with mock.patch("sys.stderr"):
                     server = self.start()
                     self.wait_for("a new list", lambda: self.events()["last"] == 1 and self.events()["events"])
-                self.assertEqual(request(self, "GET", f"/{kanvas.board_name(self.path)}/api/board")[0], 200)
+                self.assertEqual(request(self, "GET", f"/{board_files.board_name(self.path)}/api/board")[0], 200)
                 server.shutdown()
                 server.server_close()
                 self.assertEqual(self.stored_events(), [("started", "claude")])
@@ -301,14 +303,14 @@ class EventServerTests(TempBoard):
         self.start()
         began, runs = time.monotonic(), len(self.calls())
         while time.monotonic() - began < 6:
-            request(self, "GET", f"/{kanvas.board_name(self.path)}/api/activity")
+            request(self, "GET", f"/{board_files.board_name(self.path)}/api/activity")
             self.events()
             time.sleep(0.4)
         self.assertLessEqual(len(self.calls()) - runs, 4)
         self.assertEqual(self.stored_events(), [("started", "claude")])
 
     def test_a_server_that_does_not_record_has_no_events(self):
-        server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         self.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)

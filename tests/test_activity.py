@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 import test_kanvas
-from test_kanvas import TempBoard, kanvas, write_board
+from test_kanvas import TempBoard, write_board
+from kanvas_board import board_files, board_server, orca_activity
 
 request = test_kanvas.ServerTests.request
 
@@ -53,7 +54,7 @@ def row(path, branch="refs/heads/main", **extra):
 class RowTests(unittest.TestCase):
     def test_rows_keep_only_the_listed_fields(self):
         pr = {"number": 7, "state": "open"}
-        out = kanvas.worktree_activity(row(
+        out = orca_activity.worktree_activity(row(
             "/repo/child", "refs/heads/child", linkedPR=pr, parentWorktreeId="r::/repo", childWorktreeIds=["r::/x"],
             worktreeId="r::/repo/child",
             agents=[dict(AGENT, prompt="secret", toolInput="ls", subagents=[dict(SUBAGENT, extra=1)],
@@ -67,14 +68,14 @@ class RowTests(unittest.TestCase):
         })
 
     def test_missing_subagents_and_children_become_empty_lists(self):
-        agent = kanvas.worktree_activity(row("/repo", agents=[dict(AGENT)]), [])["agents"][0]
+        agent = orca_activity.worktree_activity(row("/repo", agents=[dict(AGENT)]), [])["agents"][0]
         self.assertEqual((agent["subagents"], agent["children"]), ([], []))
 
     def test_task_ids_match_whole_in_a_branch_or_a_display_name(self):
         ids = ["VS-1", "VS-10", "DVS-1"]
 
         def linked(branch, name):
-            return kanvas.worktree_activity(row("/repo", branch, displayName=name), ids)["tasks"]
+            return orca_activity.worktree_activity(row("/repo", branch, displayName=name), ids)["tasks"]
 
         self.assertEqual(linked("refs/heads/tarea/VS-10-agents", "x"), ["VS-10"])
         self.assertEqual(linked("refs/heads/tarea/VS-1-agents", "x"), ["VS-1"])
@@ -103,9 +104,9 @@ class ActivityServerTests(TempBoard):
         path = mock.patch.dict(os.environ, {"PATH": self.fake + os.pathsep + os.environ["PATH"]})
         path.start()
         self.addCleanup(path.stop)
-        self.server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        self.server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         self.port = self.server.server_address[1]
-        self.name = kanvas.board_name(self.path)
+        self.name = board_files.board_name(self.path)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -201,13 +202,13 @@ class ActivityServerTests(TempBoard):
         self.answer([row(self.repo, agents=[dict(AGENT, subagents=[SUBAGENT])])])
         self.assertEqual(self.activity()["worktrees"][0]["agents"][0]["subagents"], [SUBAGENT])
         self.answer([row(self.repo, agents=[AGENT])])
-        time.sleep(kanvas.ORCA_MAX_AGE + 0.1)
+        time.sleep(orca_activity.ORCA_MAX_AGE + 0.1)
         self.assertEqual(self.activity()["worktrees"][0]["agents"][0]["subagents"], [])
         self.assertEqual(len(self.calls()), 2)
 
     @contextlib.contextmanager
     def unavailable(self, reason):
-        with mock.patch.object(kanvas, "ORCA_MAX_AGE", 0):
+        with mock.patch.object(orca_activity, "ORCA_MAX_AGE", 0):
             yield
             out = self.activity()
             self.assertEqual(sorted(out), ["available", "reason"])
@@ -231,7 +232,7 @@ class ActivityServerTests(TempBoard):
                 self.put_file("answer", text)
 
     def test_slow_orca_is_unavailable_after_five_seconds(self):
-        self.assertEqual(kanvas.ORCA_TIMEOUT, 5)
+        self.assertEqual(orca_activity.ORCA_TIMEOUT, 5)
         self.mode("slow")
         started = time.monotonic()
         out = self.activity()

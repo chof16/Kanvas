@@ -6,36 +6,42 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 
 | Path | What it is |
 |------|------------|
-| `kanvas.py` | CLI, board model, local server, `init` / `import` / `export`. Python 3.8+, standard library only |
+| `kanvas.py` | The command people, services and skills run. It only starts `kanvas_board`. Python 3.8+, standard library only |
+| `kanvas_board/` | The board, one module per subject: the file (`board_files.py`, `board_model.py`, `image_files.py`), the commands (`cli.py`, `read_commands.py`, `write_commands.py`), `init` / `import` / `export` (`project_setup.py`, `canvas_import.py`, `snapshot_export.py`), the server (`board_server.py`, `request_handler.py` and what they read: `orca_activity.py`, `git_changes.py`, `agent_events.py`, `engram_proxy.py`, `tailnet.py`), the login service and `open` |
 | `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript, no build step |
 | `skill/SKILL.md` | Agent skill that `init` installs into projects |
-| `kanvas_flow.py` | Dispatcher that runs agents on approved tasks (this fork). Python 3.8+, standard library only; not part of the `kanvas-board` package |
+| `kanvas_flow.py` | The command of the dispatcher that runs agents on approved tasks (this fork). It only starts `kanvas_dispatch`. Python 3.8+, standard library only |
+| `kanvas_dispatch/` | The dispatcher, one module per subject; not part of the `kanvas-board` package. `dispatcher.py` holds the `Dispatcher` class, its state and the pass over the board; each step is a class it inherits, in its own module (`planning.py`, `launching.py`, `run_checks.py` and others) |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
-| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, one place that looks up the shown card, and no git range built inline in the dispatcher (`revision_range` refuses an empty end) |
+| `tests/test_lint.py` | The lint step: no flag that weakens the browser, no comments in the dispatcher's files, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), no module over 800 lines, sibling modules imported as modules, and no two files told apart by their absolute paths in the two packages |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
 | `tests/test_kanvas.py` | Test suite (`unittest`) |
+| `tests/test_modules.py` | The two packages: each module imports on its own, Python 3.8 grammar, the service command, the copy `init` installs, the built wheel (needs `uv`) and the dispatcher's test command |
 | `tests/test_memory.py`, `tests/test_memory_browser.py`, `tests/fake_engram.py` | Tests of the Memory view and of the server's read-only Engram proxy, against a stand-in daemon |
 | `tests/test_worktree.py` | Which board a git worktree, submodule or bare repository finds |
 | `tests/test_open.py` | Tests for `kanvas open`, with a stand-in `systemctl` and `tailscale`; they start no real service |
 | `tests/layout_stats.py`, `tests/fixtures/` | Graph clutter measurements and the boards they run on |
-| `pyproject.toml` | The `kanvas-board` package, which installs the `kanvas` command. Its version comes from `VERSION` in `kanvas.py`, and the `VERSION` file must match. hatchling and hatch-fancy-pypi-readme, which points the README's relative links at GitHub for PyPI, are needed only to build it |
+| `pyproject.toml` | The `kanvas-board` package, which installs the `kanvas` command. Its wheel holds `kanvas_board/`, `kanvas.py`, `kanvas.html` and `SKILL.md`. Its version comes from `VERSION` in `kanvas_board/release.py`, and the `VERSION` file must match. hatchling and hatch-fancy-pypi-readme, which points the README's relative links at GitHub for PyPI, are needed only to build it |
 | `tests/check_installed.py` | Runs an installed `kanvas` command through `init`, subfolders, `export`, `serve` (with a second project joining it) and the project copy |
 
 ## Rules
 
-- **Zero dependencies.** `kanvas.py` uses only the standard library and must run on Python 3.8 on Linux, macOS and Windows. `kanvas.html` loads nothing from the network.
-- **One format, two writers.** `kanvas.py` (`canonical`, `dumps`) and `kanvas.html` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
+- **Zero dependencies.** `kanvas.py` and `kanvas_board/` use only the standard library and must run on Python 3.8 on Linux, macOS and Windows. `kanvas.html` loads nothing from the network.
+- **One format, two writers.** `kanvas_board/board_files.py` (`canonical`, `dumps`) and `kanvas.html` (`canonical`, `serialize`) must produce byte-identical files. Change both together; `test_html_serializer_matches_python` checks it.
 - **The CLI enforces the agent workflow.** Agents can propose, start, finish (with a summary), pause, note and add dependencies, and they can edit, withdraw and rewire proposals until a human approves them. Approving, changing approved tasks and marking done stay human-only, in the browser. Turning YOLO on approves the chain's proposals; a proposal an agent links into the chain later stays a proposal.
-- **Only the dispatcher sends work back** from review to in progress. `send_back` lives in `kanvas_flow.py` and has no CLI command. The dispatcher starts and finishes its tasks through the CLI, under the same rules as agents, so dispatched agents only add notes and write their result file.
+- **Only the dispatcher sends work back** from review to in progress. `send_back` lives in `kanvas_dispatch/dispatcher.py` and has no CLI command. The dispatcher starts and finishes its tasks through the CLI, under the same rules as agents, so dispatched agents only add notes and write their result file.
 - **Only the dispatcher publishes, and only accepted work.** With `pull_requests` on, it pushes a task's branch and opens its pull request after the human marks it done. It never merges, never force-pushes and never pushes the base branch. It notes the result on the done task with its own function, because `note` refuses done tasks.
 - **Done is not merged.** YOLO marks tasks done without review, so the dispatcher never starts a dependent task because its dependency is done.
 - **The dispatcher stays harness-neutral.** Agents report only through the Kanvas CLI, git and a result file, and are started through the `Runner` interface. No step may need a memory or cloud service.
 - **Never turn the browser's sandbox or web security off**, in code, tests or workflows.
-- **No comments** in `kanvas_flow.py` or in `test_flow.py`, `stub_orca.py`, `stub_gh.py` and `test_lint.py` under `tests/`; only shebangs, license headers and lint directives.
+- **No comments** in `kanvas_flow.py`, `kanvas_dispatch/` or in `test_flow.py`, `stub_orca.py`, `stub_gh.py`, `test_lint.py` and `test_modules.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
 - **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
+- **Import a sibling module, not its names** (`from kanvas_board import board_files`, then `board_files.mutate`), except exception classes. A test patches a name in the module that owns it, and a copied name would not see the patch.
+- **Scripts, not modules, run Kanvas by path.** The login service, the dispatcher's `_exec` child and its `kanvas.py` calls name `kanvas.py`, `kanvas_flow.py` or the installed command.
+- **A project's copy adds no file.** `kanvas.py` turns bytecode caching off before it imports `kanvas_board`.
 - **Writes are safe.** Every CLI write goes through `mutate()`: lock, load, change, atomic replace. Failed commands leave the file untouched. Browser saves are compare-and-swap through the server (`If-Match`, 409 with the current board, the change is replayed).
 - **Never edit a user's existing files.** `init` only creates files that do not exist yet, apart from the skill copies it owns.
 
@@ -47,7 +53,7 @@ python -m unittest discover -s tests -v
 
 `tests/test_browser.py` runs `kanvas.html` in headless Chrome against `kanvas.py serve` and checks loading, the task panel, saving notes, failed saves and live updates from the CLI. It runs Chrome with its sandbox on; never turn the sandbox off. It skips where it finds no Chrome or Chromium; `KANVAS_TEST_CHROME` names the browser to use, and the Linux CI jobs set it so the test runs there.
 
-When changing `pyproject.toml`, or how `kanvas.py` finds `kanvas.html` and `SKILL.md`, build and install the package and check the installed command, as CI does on Linux, macOS and Windows:
+When changing `pyproject.toml`, or how `kanvas_board/installation.py` finds `kanvas.py`, `kanvas.html` and `SKILL.md`, build and install the package and check the installed command, as CI does on Linux, macOS and Windows:
 
 ```bash
 uv build && uv tool install --force dist/*.whl
@@ -75,7 +81,7 @@ Then exercise both views, the task panel, and live updates by running CLI comman
 
 ## Releasing
 
-Set the version in `kanvas.py` (`VERSION = "..."`) and in the `VERSION` file, then publish a GitHub release tagged `v` plus that version. `.github/workflows/release.yml` checks the tag, builds once, runs `tests/check_installed.py` on Linux, macOS and Windows, and uploads to PyPI through trusted publishing in the `pypi` environment. Test versions such as `0.4.0rc1` need a release marked as a pre-release, and final versions need one that is not; the workflow refuses a mismatch. Pull requests that change the workflow run it without the upload.
+Set the version in `kanvas_board/release.py` (`VERSION = "..."`) and in the `VERSION` file, then publish a GitHub release tagged `v` plus that version. `.github/workflows/release.yml` checks the tag, builds once, runs `tests/check_installed.py` on Linux, macOS and Windows, and uploads to PyPI through trusted publishing in the `pypi` environment. Test versions such as `0.4.0rc1` need a release marked as a pre-release, and final versions need one that is not; the workflow refuses a mismatch. Pull requests that change the workflow run it without the upload.
 
 ## Cursor Cloud specific instructions
 

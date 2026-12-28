@@ -22,7 +22,7 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import kanvas  # noqa: E402
+from kanvas_board import board_files, board_model, running_server  # noqa: E402
 
 SCRIPT = os.path.join(ROOT, "kanvas.py")
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
@@ -278,7 +278,7 @@ class BrowserSmokeTests(unittest.TestCase):
         lists = f"http://127.0.0.1:{port}/json/list"
 
         def tab():
-            with kanvas.LOCAL.open(lists, timeout=5) as r:
+            with running_server.LOCAL.open(lists, timeout=5) as r:
                 return next((t["webSocketDebuggerUrl"] for t in json.loads(r.read()) if t["type"] == "page"), None)
         page = Page(self.wait_for("Chrome's first tab", tab))
         self.addCleanup(page.close)
@@ -335,7 +335,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.post("Fetch.continueRequest", requestId=self.held.pop())
 
     def notes(self, tid):
-        return [n["text"] for n in kanvas.find_task(kanvas.load_board(self.path), tid)["notes"]]
+        return [n["text"] for n in board_model.find_task(board_files.load_board(self.path), tid)["notes"]]
 
     def cli(self, *args):
         proc = subprocess.run([sys.executable, SCRIPT, "--board", self.path, *args, "--as", "smoke-test"],
@@ -367,7 +367,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.load()
         self.open_task("FE-04")
         self.page.js("document.querySelector('#panel .now-actions button.primary').click()")
-        task = lambda: kanvas.find_task(kanvas.load_board(self.path), "FE-04")
+        task = lambda: board_model.find_task(board_files.load_board(self.path), "FE-04")
         self.wait_for("the start in kanvas.json", lambda: task()["state"] == "doing")
         self.assertEqual(task()["started"]["by"], "human")
         self.assertEqual(self.notes("FE-04"), ["Started in the board."])
@@ -396,16 +396,16 @@ class BrowserSmokeTests(unittest.TestCase):
         self.click_in_menu("YOLO up to here")
         self.until("the YOLO dialog", "!!document.querySelector('dialog.dlg .yolo-choices input[value=on]:checked')")
         self.page.js("document.querySelector('dialog.dlg button[value=ok]').click()")
-        board = lambda: kanvas.load_board(self.path)
-        self.wait_for("YOLO in kanvas.json", lambda: kanvas.find_task(board(), "LN-02").get("yolo"))
+        board = lambda: board_files.load_board(self.path)
+        self.wait_for("YOLO in kanvas.json", lambda: board_model.find_task(board(), "LN-02").get("yolo"))
 
         menu = self.card_menu("FE-03")
         self.assertIn("YOLO up to LN-02", menu)
         pressed = "[...document.querySelectorAll('.ctx-menu .yolo-track button')].map((b) => b.innerText.trim() + ':' + b.getAttribute('aria-pressed'))"
         self.assertEqual(self.page.js(pressed), ["Do it too:true", "Stop before:false"])
         self.click_in_menu("Stop before")
-        self.wait_for("YOLO to stop before FE-03", lambda: kanvas.find_task(board(), "FE-03").get("yolo_before"))
-        cover = kanvas.yolo_cover(board())
+        self.wait_for("YOLO to stop before FE-03", lambda: board_model.find_task(board(), "FE-03").get("yolo_before"))
+        cover = board_model.yolo_cover(board())
         self.assertNotIn("FE-03", cover)
         self.assertEqual((cover["FE-02"], cover["LN-02"]), ("LN-02", "LN-02"))
         self.until("the stop on the card", "document.querySelector('.card[data-id=\"FE-03\"]').classList.contains('yolo-stop')"
@@ -413,8 +413,8 @@ class BrowserSmokeTests(unittest.TestCase):
         self.card_menu("FE-03")
         self.assertEqual(self.page.js(pressed), ["Do it too:false", "Stop before:true"])
         self.click_in_menu("Do it too")
-        self.wait_for("FE-03 back in the chain", lambda: "yolo_before" not in kanvas.find_task(board(), "FE-03"))
-        self.assertEqual(kanvas.yolo_cover(board()).get("FE-03"), "LN-02")
+        self.wait_for("FE-03 back in the chain", lambda: "yolo_before" not in board_model.find_task(board(), "FE-03"))
+        self.assertEqual(board_model.yolo_cover(board()).get("FE-03"), "LN-02")
         self.assertEqual(self.page.logged(), [])
 
     def open_other_board(self):
@@ -423,7 +423,7 @@ class BrowserSmokeTests(unittest.TestCase):
         path = os.path.join(folder, "kanvas.json")
         shutil.copyfile(self.path, path)
         base = self.url.rsplit("/demo/", 1)[0] + "/"
-        kanvas.join_running(base, path)
+        running_server.join_running(base, path)
         return path
 
     def close_from_menu(self):
@@ -497,7 +497,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.load("#BE-03")
         port = urllib.parse.urlsplit(self.url).port
         self.cli("close", "--port", str(port))
-        url, _ = kanvas.join_running(f"http://127.0.0.1:{port}/", replacement)
+        url, _ = running_server.join_running(f"http://127.0.0.1:{port}/", replacement)
         self.assertTrue(url.endswith("/demo-2/"), url)
         self.until("the old tab to stay closed", "document.querySelector('#sync .label').textContent === 'Board closed'")
         self.type_note("This belongs to the original board")
@@ -555,7 +555,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.until("the image preview again", "document.querySelector('.image-preview img')?.complete")
         self.assertFalse(os.path.exists(folder))
         self.page.js("document.querySelector('dialog.dlg button[value=ok]').click()")
-        task = self.wait_for("the task and its image", lambda: next((t for t in kanvas.load_board(self.path)['tasks']
+        task = self.wait_for("the task and its image", lambda: next((t for t in board_files.load_board(self.path)['tasks']
             if t['title'] == 'Task with a preview'), None))
         ref = re.search(r'\((kanvas-files/[^)]+)\)', task['desc']).group(1)
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "demo", ref)))
@@ -578,7 +578,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.page.send("Fetch.disable")
         self.page.js("document.querySelector('dialog.dlg button[value=ok]').click()")
         self.wait_for("the task after retry", lambda: any(t['title'] == 'Retry image' and 'kanvas-files/' in t.get('desc', '')
-            for t in kanvas.load_board(self.path)['tasks']))
+            for t in board_files.load_board(self.path)['tasks']))
 
     def test_an_image_that_finishes_uploading_after_another_task_opens_stays_with_its_task(self):
         self.load("#BE-03")

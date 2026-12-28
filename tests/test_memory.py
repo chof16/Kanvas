@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-import kanvas  # noqa: E402
+from kanvas_board import board_server, engram_proxy, running_server  # noqa: E402
 from fake_engram import FakeEngram, memory  # noqa: E402
 
 MINE = memory(1, "Pull requests (TR-02)", "TR-02 opens them")
@@ -34,7 +34,7 @@ class MemoryServerTests(unittest.TestCase):
         environment = mock.patch.dict(os.environ, KANVAS_ENGRAM_URL=self.engram.url)
         environment.start()
         self.addCleanup(environment.stop)
-        server = kanvas.start_server(path, "127.0.0.1", 0, quiet=True)
+        server = board_server.start_server(path, "127.0.0.1", 0, quiet=True)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -44,7 +44,7 @@ class MemoryServerTests(unittest.TestCase):
         request = urllib.request.Request(self.base + read, method=method, headers=headers or {},
                                          data=b"{}" if method in ("POST", "PUT", "DELETE", "PATCH") else None)
         try:
-            with kanvas.LOCAL.open(request, timeout=10) as answer:
+            with running_server.LOCAL.open(request, timeout=10) as answer:
                 status, body = answer.status, answer.read()
         except urllib.error.HTTPError as e:
             with e:
@@ -141,7 +141,7 @@ class MemoryServerTests(unittest.TestCase):
 
     def test_t5_a_slow_daemon_gives_a_reason(self):
         self.engram.delay = 1
-        with mock.patch.object(kanvas, "ENGRAM_TIMEOUT", 0.2):
+        with mock.patch.object(engram_proxy, "ENGRAM_TIMEOUT", 0.2):
             self.assertEqual(self.unavailable(), f"Engram at {self.engram.url} did not answer in time")
 
     def test_t5_a_daemon_that_answers_badly_gives_a_reason(self):

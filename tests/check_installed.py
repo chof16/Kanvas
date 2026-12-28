@@ -24,7 +24,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from kanvas import VERSION  # noqa: E402
+from kanvas_board.release import VERSION  # noqa: E402
 
 TITLE = "Installed check é"
 ENV = dict(os.environ, KANVAS_AGENT="check")
@@ -145,7 +145,7 @@ def check_serve(kanvas, cwd, log_path, other):
 def check(kanvas, project):
     out = run(kanvas + ["--version"], project).strip()
     if out != f"Kanvas {VERSION}":
-        raise CheckFailed(f"--version printed {out!r}, expected 'Kanvas {VERSION}' as in kanvas.py")
+        raise CheckFailed(f"--version printed {out!r}, expected 'Kanvas {VERSION}' as in kanvas_board/release.py")
     ok(out)
     alias = shutil.which("kanvas-board", path=os.path.dirname(kanvas[0]))
     if alias:
@@ -161,7 +161,8 @@ def check(kanvas, project):
 
     out = run(kanvas + ["init"], project)
     expect(out, "created   kanvas.json", "init")
-    for rel in ("kanvas.json", ".agents/skills/kanvas/kanvas.py", ".agents/skills/kanvas/kanvas.html",
+    for rel in ("kanvas.json", ".agents/skills/kanvas/kanvas.py", ".agents/skills/kanvas/kanvas_board/cli.py",
+                ".agents/skills/kanvas/kanvas.html",
                 ".agents/skills/kanvas/SKILL.md", "AGENTS.md"):
         if not os.path.isfile(os.path.join(project, rel)):
             raise CheckFailed(f"init did not create {rel}")
@@ -195,11 +196,12 @@ def check(kanvas, project):
     expect(run([sys.executable, copy, "status"], project), TITLE, "the project copy of kanvas.py")
     ok("the project copy runs for agents")
 
-    with open(copy, encoding="utf-8") as f:
+    released = os.path.join(os.path.dirname(copy), "kanvas_board", "release.py")
+    with open(released, encoding="utf-8") as f:
         text, count = re.subn(r'^VERSION = "[^"]+"', 'VERSION = "0.0.1"', f.read(), count=1, flags=re.M)
     if not count:
-        raise CheckFailed(f"{copy} has no VERSION line")
-    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        raise CheckFailed(f"{released} has no VERSION line")
+    with open(released, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     hint = f"This project's agent copy is 0.0.1; run `kanvas init` to update it to {VERSION}."
     expect(run(kanvas + ["status"], project), hint, "status with an old agent copy")

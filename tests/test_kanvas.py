@@ -23,7 +23,11 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-import kanvas  # noqa: E402
+from kanvas_board import (  # noqa: E402
+    board_files, board_model, board_server, cli, command_helpers, errors, image_files, installation, login_service,
+    project_setup, qr_codes, read_commands, release, request_handler, running_server, tailnet, text_files,
+    user_state, write_commands,
+)
 
 # The CLI processes the tests start inherit the environment; they must never reach a real board.
 os.environ.pop("KANVAS_BOARD", None)
@@ -37,7 +41,7 @@ SCRIPT = os.path.join(ROOT, "kanvas.py")
 
 def write_board(path, board):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(kanvas.dumps(board))
+        f.write(board_files.dumps(board))
 
 
 def task(tid, state="todo", group=None, deps=(), **extra):
@@ -122,10 +126,10 @@ class TempBoard(unittest.TestCase):
         return err
 
     def board(self):
-        return kanvas.load_board(self.path)
+        return board_files.load_board(self.path)
 
     def get(self, tid):
-        return kanvas.find_task(self.board(), tid)
+        return board_model.find_task(self.board(), tid)
 
     def raw(self):
         with open(self.path, "rb") as f:
@@ -139,51 +143,51 @@ class FormatTests(unittest.TestCase):
 
     def test_dumps_is_stable(self):
         text = self.sample()
-        self.assertEqual(kanvas.dumps(kanvas.parse_board(text)), text)
+        self.assertEqual(board_files.dumps(board_files.parse_board(text)), text)
 
     def test_the_example_boards_are_valid_and_canonical(self):
         for name in sorted(os.listdir(os.path.join(ROOT, "examples"))):
             with self.subTest(name), open(os.path.join(ROOT, "examples", name), encoding="utf-8") as f:
                 text = f.read()
-                board = kanvas.parse_board(text)
-                self.assertEqual(kanvas.dumps(board), text)
-                self.assertEqual(kanvas.problems(board), ([], []))
+                board = board_files.parse_board(text)
+                self.assertEqual(board_files.dumps(board), text)
+                self.assertEqual(board_model.problems(board), ([], []))
 
     def test_short_string_arrays_stay_on_one_line(self):
-        board = kanvas.new_board("t")
+        board = board_files.new_board("t")
         board["tasks"] = [task("A-01"), task("A-02", deps=["A-01"]), task("A-03", deps=["A-01", "A-02"])]
-        text = kanvas.dumps(board)
+        text = board_files.dumps(board)
         self.assertIn('"deps": ["A-01", "A-02"]', text)
         self.assertEqual(json.loads(text)["tasks"][2]["deps"], ["A-01", "A-02"])
 
     def test_empty_optional_fields_are_omitted_and_unknown_keys_kept(self):
-        board = kanvas.parse_board(json.dumps({
+        board = board_files.parse_board(json.dumps({
             "kanvas": 1, "groups": [], "custom": {"keep": True},
             "tasks": [{"id": "G-01", "title": "x", "state": "todo", "estimate": 3}],
         }))
-        out = json.loads(kanvas.dumps(board))
+        out = json.loads(board_files.dumps(board))
         self.assertEqual(out["tasks"][0], {"id": "G-01", "title": "x", "state": "todo", "estimate": 3})
         self.assertEqual(out["custom"], {"keep": True})
         self.assertEqual(list(out)[:4], ["kanvas", "title", "groups", "tasks"])
 
     def test_newer_format_is_rejected(self):
-        with self.assertRaises(kanvas.KanvasError):
-            kanvas.parse_board('{"kanvas": 99, "groups": [], "tasks": []}')
+        with self.assertRaises(errors.KanvasError):
+            board_files.parse_board('{"kanvas": 99, "groups": [], "tasks": []}')
 
     def test_fields_of_the_wrong_type_are_rejected(self):
         for bad, message in WRONG_TYPES:
             with self.subTest(message=message):
-                with self.assertRaises(kanvas.KanvasError) as cm:
-                    kanvas.parse_board(json.dumps(dict(kanvas.new_board(), tasks=[bad])))
+                with self.assertRaises(errors.KanvasError) as cm:
+                    board_files.parse_board(json.dumps(dict(board_files.new_board(), tasks=[bad])))
                 self.assertEqual(str(cm.exception), message)
 
     def assert_writers_agree(self, text):
         out = run_html_js(self, "process.stdout.write(serialize(normalize(input)));", text)
-        self.assertEqual(out, kanvas.dumps(kanvas.parse_board(text)))
+        self.assertEqual(out, board_files.dumps(board_files.parse_board(text)))
 
     def test_html_serializer_matches_python(self):
         """kanvas.html must write byte-identical files, or every browser save would reformat the board."""
-        board = kanvas.parse_board(self.sample())
+        board = board_files.parse_board(self.sample())
         board["tasks"][0]["desc"] = 'Quotes " and \\ backslash, tab\t, unicode é 日本 ✓, </script>'
         board["tasks"][1]["deps"] = []
         board["tasks"][1]["extra"] = {"nested": [1, 2.5, None, True]}
@@ -217,36 +221,36 @@ class FormatTests(unittest.TestCase):
 
 class ModelTests(unittest.TestCase):
     def test_suggest_prefix(self):
-        self.assertEqual(kanvas.suggest_prefix("Research", []), "RS")
-        self.assertEqual(kanvas.suggest_prefix("Development", []), "DV")
-        self.assertEqual(kanvas.suggest_prefix("Delivery", ["DV"]), "DL")
-        self.assertEqual(kanvas.suggest_prefix("Report Writing", []), "RW")
-        self.assertEqual(kanvas.suggest_prefix("Level 0 Contract", []), "L0C")
+        self.assertEqual(board_model.suggest_prefix("Research", []), "RS")
+        self.assertEqual(board_model.suggest_prefix("Development", []), "DV")
+        self.assertEqual(board_model.suggest_prefix("Delivery", ["DV"]), "DL")
+        self.assertEqual(board_model.suggest_prefix("Report Writing", []), "RW")
+        self.assertEqual(board_model.suggest_prefix("Level 0 Contract", []), "L0C")
 
     def test_next_id_goes_past_99(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("DV-99")]
-        self.assertEqual(kanvas.next_id(board, "DV"), "DV-100")
+        self.assertEqual(board_model.next_id(board, "DV"), "DV-100")
         board["tasks"].append(task("DV-100"))
-        self.assertEqual(kanvas.next_id(board, "dv"), "DV-101")
+        self.assertEqual(board_model.next_id(board, "dv"), "DV-101")
 
     def test_html_next_id_matches_python(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task(tid) for tid in ("DV-007", "dv-12", "DV-99", "DVX-150", "D-170", "DV-X-140", "DV-", "DV-1a",
                                                 "-5", "DV-²", "DV-٣", "L0C-03", "g-04", "QA-1")]
         prefixes = ["DV", "dv", "DVX", "D", "L0C", "G", "QA", "NEW"]
         out = run_html_js(self, f"const b = normalize(input); process.stdout.write(JSON.stringify({json.dumps(prefixes)}.map((p) => nextId(b, p))));",
                           json.dumps(board))
-        self.assertEqual(json.loads(out), [kanvas.next_id(board, p) for p in prefixes])
+        self.assertEqual(json.loads(out), [board_model.next_id(board, p) for p in prefixes])
         self.assertEqual(json.loads(out), ["DV-100", "DV-100", "DVX-151", "D-171", "L0C-04", "G-05", "QA-02", "NEW-01"])
 
     def test_problems(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [
             task("A-01", deps=["A-02"]), task("A-02", deps=["A-01"]),
             task("A-03", deps=["A-09"]), task("A-04", "doing", deps=["A-03"]), task("bad id"),
         ]
-        errors, warnings = kanvas.problems(board)
+        errors, warnings = board_model.problems(board)
         self.assertTrue(any("Circular dependency" in e for e in errors), errors)
         self.assertTrue(any("missing task A-09" in e for e in errors), errors)
         self.assertTrue(any("Invalid task id" in e for e in errors), errors)
@@ -1224,7 +1228,7 @@ class WorkflowTests(TempBoard):
         board["title"] = ""
         write_board(self.path, board)
         _, out, _ = self.run_cli("status")
-        self.assertEqual(out.splitlines()[0], f"{kanvas.board_name(self.path)}  (kanvas.json)")
+        self.assertEqual(out.splitlines()[0], f"{board_files.board_name(self.path)}  (kanvas.json)")
 
     def test_agents_cannot_start_blocked_proposed_or_running_tasks(self):
         self.assertIn("blocked by unfinished DV-02", self.fails("start", "DV-03"))
@@ -1267,7 +1271,7 @@ class WorkflowTests(TempBoard):
 
     def test_an_agent_takes_over_a_task_the_human_started_in_the_board(self):
         board = self.board()
-        t = kanvas.find_task(board, "DV-02")
+        t = board_model.find_task(board, "DV-02")
         t.update(state="doing", started={"at": "2026-10-30T09:00:00Z", "by": "human"},
                  notes=[{"at": "2026-10-30T09:00:00Z", "by": "human", "text": "Started in the board."}])
         write_board(self.path, board)
@@ -1283,7 +1287,7 @@ class WorkflowTests(TempBoard):
 
     def test_tasks_started_before_kanvas_recorded_starts_stay_with_their_agent(self):
         board = self.board()
-        kanvas.find_task(board, "DV-02")["state"] = "doing"
+        board_model.find_task(board, "DV-02")["state"] = "doing"
         write_board(self.path, board)
         err = self.fails("start", "DV-02")
         self.assertIn("already in progress", err)
@@ -1337,7 +1341,7 @@ class WorkflowTests(TempBoard):
         self.assertIn("Café — naïve ✓ 日本語", out)
 
     def test_show_marks_edited_notes(self):
-        board = kanvas.parse_board(self.raw())
+        board = board_files.parse_board(self.raw())
         board["tasks"][1]["notes"] = [{"at": "2026-10-19T08:00:00Z", "by": "claude", "edited": "2026-10-21T10:16:00Z", "text": "Parser done"}]
         write_board(self.path, board)
         _, out, _ = self.run_cli("show", board["tasks"][1]["id"])
@@ -1404,7 +1408,7 @@ class WorkflowTests(TempBoard):
 
     def test_commands_refuse_fields_of_the_wrong_type(self):
         for bad, message in WRONG_TYPES:
-            write_board(self.path, dict(kanvas.new_board(), tasks=[bad]))
+            write_board(self.path, dict(board_files.new_board(), tasks=[bad]))
             for args in (["status"], ["show", "G-01"], ["check"]):
                 with self.subTest(args=args, message=message):
                     code, out, err = self.run_cli(*args, check=False)
@@ -1424,7 +1428,7 @@ class QuestionTests(TempBoard):
         self.assertIn("Waits:  for the human to reply to the question claude asked", self.run_cli("show", "DV-02")[1])
         _, out, _ = self.run_cli("note", "DV-02", "--as", "claude", "SQLite, the human said")
         self.assertIn("DV-02 no longer waits for the human.", out)
-        self.assertIsNone(kanvas.open_question(self.get("DV-02")))
+        self.assertIsNone(board_model.open_question(self.get("DV-02")))
         self.assertNotIn("waiting for the human", self.run_cli("status")[1])
         self.assertNotIn("no longer waits", self.run_cli("note", "DV-02", "Another note")[1])
 
@@ -1440,22 +1444,22 @@ class QuestionTests(TempBoard):
         self.run_cli("start", "DV-02")
         self.run_cli("ask", "DV-02", "Which one?")
         t = self.get("DV-02")
-        self.assertEqual(kanvas.open_question(t)["text"], "Question: Which one?")
+        self.assertEqual(board_model.open_question(t)["text"], "Question: Which one?")
         t["state"] = "review"
-        self.assertIsNone(kanvas.open_question(t))
+        self.assertIsNone(board_model.open_question(t))
         self.run_cli("finish", "DV-02", "-m", "Done without an answer")
-        self.assertIsNone(kanvas.open_question(self.get("DV-02")))
+        self.assertIsNone(board_model.open_question(self.get("DV-02")))
 
     def test_html_open_question_matches_python(self):
         q = {"at": "2026-10-26T09:00:00Z", "by": "claude", "text": "Question: Which one?"}
         later = {"at": "2026-10-26T09:05:00Z", "by": "claude", "text": "The human chose the first"}
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("Q-01", "doing", notes=[q]), task("Q-02", "doing", notes=[q, later]),
                           task("Q-03", "review", notes=[q]), task("Q-04", "doing", notes=[dict(q, by="human")]),
                           task("Q-05", "doing", notes=[dict(q, text="Questions: none")]), task("Q-06", "doing"),
                           task("Q-07", "doing", notes=[later, q])]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(normalize(input).tasks.map((t) => !!openQuestion(t))));", json.dumps(board))
-        expected = [kanvas.open_question(t) is not None for t in board["tasks"]]
+        expected = [board_model.open_question(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
         self.assertEqual(expected, [True, False, False, False, False, False, True])
 
@@ -1467,7 +1471,7 @@ class ChangeRequestTests(TempBoard):
 
     def request(self, *notes):
         board = self.board()
-        kanvas.find_task(board, "DV-04")["notes"] = [self.REQUEST, *notes]
+        board_model.find_task(board, "DV-04")["notes"] = [self.REQUEST, *notes]
         write_board(self.path, board)
 
     def test_status_and_show_point_at_the_request_until_an_agent_answers(self):
@@ -1479,7 +1483,7 @@ class ChangeRequestTests(TempBoard):
         self.assertIn("(changes requested: Split it in two)", self.run_cli("status")[1])
         _, out, _ = self.run_cli("note", "DV-04", "--as", "codex", "Split: the caching is now DV-05")
         self.assertIn("This note answers the human's request for changes on DV-04.", out)
-        self.assertIsNone(kanvas.change_request(self.get("DV-04")))
+        self.assertIsNone(board_model.change_request(self.get("DV-04")))
         self.assertNotIn("changes requested", self.run_cli("status")[1])
         self.assertNotIn("Revise:", self.run_cli("show", "DV-04")[1])
         self.assertNotIn("request for changes", self.run_cli("note", "DV-04", "Another note")[1])
@@ -1489,12 +1493,12 @@ class ChangeRequestTests(TempBoard):
         self.assertIn("(changes requested: Split it in two)", self.run_cli("status")[1])
         _, out, _ = self.run_cli("edit", "DV-04", "--desc", "Only the endpoint", "-m", "Split as asked", "--as", "codex")
         self.assertIn("This answers the human's request for changes on DV-04.", out)
-        self.assertIsNone(kanvas.change_request(self.get("DV-04")))
+        self.assertIsNone(board_model.change_request(self.get("DV-04")))
 
     def test_a_proposal_under_yolo_is_not_sent_back_for_revision(self):
         self.request()
         board = self.board()
-        kanvas.find_task(board, "DV-04")["yolo"] = True
+        board_model.find_task(board, "DV-04")["yolo"] = True
         write_board(self.path, board)
         self.assertNotIn("changes requested", self.run_cli("status")[1])
         self.assertNotIn("Revise:", self.run_cli("show", "DV-04")[1])
@@ -1502,14 +1506,14 @@ class ChangeRequestTests(TempBoard):
     def test_html_change_request_matches_python(self):
         r, human, agent = self.REQUEST, self.HUMAN, self.AGENT
         unsigned = {k: v for k, v in agent.items() if k != "by"}
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("C-01", "proposed", notes=[r]), task("C-02", "proposed", notes=[r, human]),
                           task("C-03", "proposed", notes=[r, agent]), task("C-04", "todo", notes=[r]),
                           task("C-05", "proposed", notes=[dict(r, by="codex")]), task("C-06", "proposed", notes=[dict(r, text="Changes requested")]),
                           task("C-07", "proposed"), task("C-08", "proposed", notes=[agent, r]),
                           task("C-09", "proposed", notes=[r, agent, human]), task("C-10", "proposed", notes=[r, unsigned])]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(normalize(input).tasks.map((t) => !!changeRequest(t))));", json.dumps(board))
-        expected = [kanvas.change_request(t) is not None for t in board["tasks"]]
+        expected = [board_model.change_request(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
         self.assertEqual(expected, [True, True, False, False, False, False, False, True, False, False])
 
@@ -1543,7 +1547,7 @@ class YoloTests(TempBoard):
 
     def test_only_the_last_yolo_task_of_a_chain_goes_to_review(self):
         board = self.board()
-        kanvas.find_task(board, "DV-02")["yolo"] = True
+        board_model.find_task(board, "DV-02")["yolo"] = True
         board["tasks"].append(board["tasks"].pop(1))  # DV-03's YOLO comes first in the file
         write_board(self.path, board)
         _, out, _ = self.run_cli("status")
@@ -1559,17 +1563,17 @@ class YoloTests(TempBoard):
         self.assertEqual(self.get("DV-03")["state"], "review")
 
     def test_html_yolo_cover_matches_python(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("X-03", deps=["X-02"], yolo=True), task("X-01"), task("X-02", deps=["X-01"], yolo=True),
                           task("X-04", deps=["X-01"], yolo=True), task("X-05", deps=["X-03", "X-04"]),
                           task("X-06"), task("X-07", "review", deps=["X-06"], yolo=True), task("X-08", "done", deps=["X-06"], yolo=True)]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(Object.fromEntries(yoloCoverIn(normalize(input)))));", json.dumps(board))
-        cover = kanvas.yolo_cover(board)
+        cover = board_model.yolo_cover(board)
         self.assertEqual(json.loads(out), cover)
         self.assertEqual(cover, {"X-03": "X-03", "X-02": "X-03", "X-01": "X-03", "X-04": "X-04"})
 
     def test_html_yolo_takes_over_the_chain(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("Y-01", "review", yolo=True), task("Y-02", "proposed", deps=["Y-01"]),
                           task("Y-03", deps=["Y-02"], yolo=True), task("Y-04", "proposed", deps=["Y-03", "Y-05"]),
                           task("Y-05", "done", yolo=True), task("Y-06", "review", yolo=True)]
@@ -1580,7 +1584,7 @@ class YoloTests(TempBoard):
 
     def test_yolo_ends_when_its_task_reaches_review(self):
         board = self.board()
-        kanvas.find_task(board, "DV-03")["state"] = "review"
+        board_model.find_task(board, "DV-03")["state"] = "review"
         write_board(self.path, board)
         _, out, _ = self.run_cli("status")
         self.assertNotIn("YOLO on", out)
@@ -1606,7 +1610,7 @@ class YoloTests(TempBoard):
         self.assertIn("YOLO:   joins the chain of DV-03 once a human approves it", self.run_cli("show", "DV-06")[1])
         self.assertNotIn("ask the human", self.run_cli("depend", "DV-03", "DV-04")[1])
         board = self.board()
-        kanvas.find_task(board, "DV-06")["state"] = "todo"  # the human approves it in the board
+        board_model.find_task(board, "DV-06")["state"] = "todo"  # the human approves it in the board
         write_board(self.path, board)
         self.assertIn("DV-06  Delete the production database  (YOLO)", self.run_cli("ready")[1])
         self.run_cli("start", "DV-06")
@@ -1614,7 +1618,7 @@ class YoloTests(TempBoard):
         self.assertEqual(self.get("DV-06")["state"], "done")
 
     def test_html_a_link_the_human_makes_approves_the_proposals_it_brings_into_the_chain(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("Y-01", "proposed"), task("Y-02", deps=["Y-01"]), task("Y-03", deps=["Y-02"], yolo=True),
                           task("Y-04", "proposed", deps=["Y-05"]), task("Y-05", "proposed"), task("Y-06", "proposed"), task("Y-07", "proposed")]
         code = ("const b = normalize(input), ix = indexOf(b), seen = b.tasks.map((t) => vstateIn(ix, t));"
@@ -1622,15 +1626,15 @@ class YoloTests(TempBoard):
                 "process.stdout.write(JSON.stringify([seen, b.tasks.map((t) => t.state)]));")
         sections = [("function mustFind(", "\n// ----"), ("function inlineMd(", "\n// ----")]
         seen, after = json.loads(run_html_js(self, code, json.dumps(board), sections))
-        tasks = kanvas.task_map(board)
-        self.assertEqual(seen, [kanvas.view_state(t, tasks) for t in board["tasks"]])
+        tasks = board_model.task_map(board)
+        self.assertEqual(seen, [board_model.view_state(t, tasks) for t in board["tasks"]])
         self.assertEqual(seen, ["proposed", "blocked", "blocked", "proposed", "proposed", "proposed", "proposed"])
         # Y-01 was linked in before (by an agent) and stays proposed; Y-07 is outside the chain.
         self.assertEqual(after, ["proposed", "todo", "todo", "todo", "todo", "todo", "proposed", "todo"])
 
     def test_agents_stop_before_a_task_marked_for_it(self):
         board = self.board()
-        t = kanvas.find_task(board, "DV-03")
+        t = board_model.find_task(board, "DV-03")
         del t["yolo"]
         t["yolo_before"] = True
         write_board(self.path, board)
@@ -1657,31 +1661,31 @@ class YoloTests(TempBoard):
 
     def test_a_task_yolo_stops_before_inside_a_chain_goes_to_review(self):
         board = self.board()
-        kanvas.find_task(board, "DV-02")["yolo_before"] = True
+        board_model.find_task(board, "DV-02")["yolo_before"] = True
         write_board(self.path, board)
-        self.assertEqual(kanvas.yolo_cover(self.board()), {"DV-03": "DV-03", "DV-01": "DV-03"})
+        self.assertEqual(board_model.yolo_cover(self.board()), {"DV-03": "DV-03", "DV-01": "DV-03"})
         self.assertIn("DV-02  Task DV-02  (YOLO stops here)", self.run_cli("ready")[1])
         self.run_cli("start", "DV-02")
         self.run_cli("finish", "DV-02", "-m", "Parser done")
         self.assertEqual(self.get("DV-02")["state"], "review")
         board = self.board()
-        kanvas.find_task(board, "DV-02")["state"] = "done"
+        board_model.find_task(board, "DV-02")["state"] = "done"
         write_board(self.path, board)
         self.assertIn("DV-03  Task DV-03  (YOLO)", self.run_cli("ready")[1])
 
     def test_html_yolo_cover_with_stops_matches_python(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("S-01"), task("S-02", deps=["S-01"], yolo_before=True), task("S-03", deps=["S-02"]),
                           task("S-04", deps=["S-03"], yolo=True), task("S-05"), task("S-06", deps=["S-05"], yolo_before=True),
                           task("S-07", "review", deps=["S-05"], yolo_before=True), task("S-08", deps=["S-06"], yolo_before=1),
                           task("S-09", deps=["S-01"], yolo=True, yolo_before=True)]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(Object.fromEntries(yoloCoverIn(normalize(input)))));", json.dumps(board))
-        cover = kanvas.yolo_cover(kanvas.parse_board(json.dumps(board)))
+        cover = board_model.yolo_cover(board_files.parse_board(json.dumps(board)))
         self.assertEqual(json.loads(out), cover)
         self.assertEqual(cover, {"S-04": "S-04", "S-03": "S-04", "S-01": "S-04", "S-05": "S-06"})
 
     def test_html_yolo_switches_between_doing_a_task_and_stopping_before_it(self):
-        board = kanvas.new_board()
+        board = board_files.new_board()
         board["tasks"] = [task("W-01", "proposed"), task("W-02", "proposed", deps=["W-01"]), task("W-03", "proposed", deps=["W-02"], yolo_before=True),
                           task("W-04", "proposed", deps=["W-03"], yolo=True), task("W-05", "proposed", deps=["W-04"])]
         steps = [("W-05", "before"), ("W-02", "before"), ("W-02", "on"), ("W-03", "on"), ("W-05", "on"), ("W-05", "off")]
@@ -1847,7 +1851,7 @@ class RevisionTests(TempBoard):
 
     def test_proposals_in_a_yolo_chain_stay_proposals(self):
         board = self.board()
-        dv3 = kanvas.find_task(board, "DV-03")
+        dv3 = board_model.find_task(board, "DV-03")
         dv3["yolo"], dv3["deps"] = True, ["DV-02", "DV-05"]
         write_board(self.path, board)
         self.run_cli("edit", "DV-05", "--title", "Revised in the chain")
@@ -1906,11 +1910,11 @@ class InitTests(unittest.TestCase):
                 self.assertEqual(f.read(), mine)
 
         board = os.path.join(self.dir, "kanvas.json")
-        data = kanvas.load_board(board)
+        data = board_files.load_board(board)
         data["tasks"].append(task("G-01"))
         write_board(board, data)
         self.assertIn("kept      kanvas.json", self.init())
-        self.assertEqual(len(kanvas.load_board(board)["tasks"]), 1)
+        self.assertEqual(len(board_files.load_board(board)["tasks"]), 1)
 
         installed = os.path.join(self.dir, ".agents", "skills", "kanvas", "kanvas.py")
         proc = subprocess.run([sys.executable, installed, "status"], cwd=self.dir, capture_output=True)
@@ -1920,7 +1924,7 @@ class InitTests(unittest.TestCase):
         os.mkdir(os.path.join(self.dir, ".git"))
         sub = self.folder("src", "deep")
         out = self.init(cwd=sub)
-        self.assertEqual(out.splitlines()[0], f"Kanvas {kanvas.VERSION} in {self.dir}, the top folder of this git repository")
+        self.assertEqual(out.splitlines()[0], f"Kanvas {release.VERSION} in {self.dir}, the top folder of this git repository")
         self.assertIn("created   kanvas.json", out)
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "kanvas.json")))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, ".agents", "skills", "kanvas", "SKILL.md")))
@@ -1938,26 +1942,26 @@ class InitTests(unittest.TestCase):
         os.mkdir(os.path.join(self.dir, ".git"))
         sub = self.folder("docs")
         out = self.init(".", cwd=sub)
-        self.assertEqual(out.splitlines()[0], f"Kanvas {kanvas.VERSION} in {sub}")
+        self.assertEqual(out.splitlines()[0], f"Kanvas {release.VERSION} in {sub}")
         self.assertTrue(os.path.isfile(os.path.join(sub, "kanvas.json")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "kanvas.json")))
 
     def test_an_existing_board_wins_over_the_git_top_folder(self):
         os.mkdir(os.path.join(self.dir, ".git"))
         app = self.folder("app")
-        write_board(os.path.join(app, "kanvas.json"), kanvas.new_board("app"))
+        write_board(os.path.join(app, "kanvas.json"), board_files.new_board("app"))
         out = self.init(cwd=self.folder("app", "src"))
-        self.assertEqual(out.splitlines()[0], f"Kanvas {kanvas.VERSION} in {app}, the folder of the existing kanvas.json")
+        self.assertEqual(out.splitlines()[0], f"Kanvas {release.VERSION} in {app}, the folder of the existing kanvas.json")
         self.assertIn("kept      kanvas.json", out)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "kanvas.json")))
         self.assertEqual(os.listdir(os.path.join(app, "src")), [])
 
     def test_outside_git_init_sets_up_the_current_folder(self):
-        if kanvas.find_git_top(self.dir) or kanvas.find_board(self.dir):
+        if project_setup.find_git_top(self.dir) or board_files.find_board(self.dir):
             self.skipTest("the temporary folder is inside a git repository or below a kanvas.json")
         sub = self.folder("notes")
         out = self.init(cwd=sub)
-        self.assertEqual(out.splitlines()[0], f"Kanvas {kanvas.VERSION} in {sub}")
+        self.assertEqual(out.splitlines()[0], f"Kanvas {release.VERSION} in {sub}")
         self.assertTrue(os.path.isfile(os.path.join(sub, "kanvas.json")))
         self.assertEqual(os.listdir(self.dir), ["notes"])
 
@@ -2004,9 +2008,9 @@ class InitTests(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: kanvas\ndescription: "), text[:80])
 
     def test_version_file_matches_the_script(self):
-        """The package takes its version from kanvas.py; the VERSION file must agree."""
+        """The package takes its version from kanvas_board/release.py; the VERSION file must agree."""
         with open(os.path.join(ROOT, "VERSION"), encoding="utf-8") as f:
-            self.assertEqual(f.read().strip(), kanvas.VERSION)
+            self.assertEqual(f.read().strip(), release.VERSION)
 
 
 class InstalledCommandTests(TempBoard):
@@ -2015,7 +2019,7 @@ class InstalledCommandTests(TempBoard):
     def running(self, installed=False, on_path=False, argv0="kanvas.py"):
         """Installed with or without `kanvas` on PATH (`uvx kanvas-board`), or run as a script from `argv0`."""
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(kanvas, "INSTALLED", installed))
+        stack.enter_context(mock.patch.object(installation, "INSTALLED", installed))
         stack.enter_context(mock.patch("shutil.which", return_value="/usr/local/bin/kanvas" if on_path else None))
         stack.enter_context(mock.patch.object(sys, "argv", [argv0]))
         return stack
@@ -2028,30 +2032,30 @@ class InstalledCommandTests(TempBoard):
 
     def hint(self, copy_version, version="0.5.0", **mode):
         self.write_copy(f'VERSION = "{copy_version}"')
-        with self.running(**mode), mock.patch.object(kanvas, "VERSION", version):
-            return kanvas.agent_copy_hint(self.path)
+        with self.running(**mode), mock.patch.object(release, "VERSION", version):
+            return installation.agent_copy_hint(self.path)
 
     def status(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            kanvas.cmd_status(argparse.Namespace(board=self.path))
+            read_commands.cmd_status(argparse.Namespace(board=self.path))
         return out.getvalue()
 
     def test_command_line_and_project_command(self):
         with self.running(installed=True, on_path=True):
-            self.assertEqual(kanvas.command_line("init"), "kanvas init")
-            self.assertEqual(kanvas.command_line(), "kanvas")
-            self.assertEqual(kanvas.project_command("serve"), "kanvas serve")
+            self.assertEqual(installation.command_line("init"), "kanvas init")
+            self.assertEqual(installation.command_line(), "kanvas")
+            self.assertEqual(installation.project_command("serve"), "kanvas serve")
         with self.running(installed=True):
-            self.assertEqual(kanvas.command_line("init"), "uvx kanvas-board init")
-            self.assertEqual(kanvas.command_line(), "uvx kanvas-board")
-            self.assertEqual(kanvas.project_command("serve"), "python .agents/skills/kanvas/kanvas.py serve")
+            self.assertEqual(installation.command_line("init"), "uvx kanvas-board init")
+            self.assertEqual(installation.command_line(), "uvx kanvas-board")
+            self.assertEqual(installation.project_command("serve"), "python .agents/skills/kanvas/kanvas.py serve")
         with self.running(on_path=True, argv0=".agents/skills/kanvas/kanvas.py"):
-            self.assertEqual(kanvas.command_line("status"), "python .agents/skills/kanvas/kanvas.py status")
-            self.assertEqual(kanvas.project_command(), "python .agents/skills/kanvas/kanvas.py")
+            self.assertEqual(installation.command_line("status"), "python .agents/skills/kanvas/kanvas.py status")
+            self.assertEqual(installation.project_command(), "python .agents/skills/kanvas/kanvas.py")
         with self.running(argv0="/home/me/My Tools/kanvas.py"):
-            self.assertEqual(kanvas.command_line("init"), 'python "/home/me/My Tools/kanvas.py" init')
-            self.assertEqual(kanvas.command_line(), 'python "/home/me/My Tools/kanvas.py"')
+            self.assertEqual(installation.command_line("init"), 'python "/home/me/My Tools/kanvas.py" init')
+            self.assertEqual(installation.command_line(), 'python "/home/me/My Tools/kanvas.py"')
 
     def test_the_kanvas_of_a_uvx_run_does_not_count(self):
         """uvx puts its temporary environment on PATH and sets UV; that `kanvas` is gone afterwards."""
@@ -2059,56 +2063,56 @@ class InstalledCommandTests(TempBoard):
         for found, uv, expected in ((temporary, "/usr/bin/uv", "uvx kanvas-board init"),
                                     (temporary, None, "kanvas init"),
                                     ("/usr/local/bin/kanvas", "/usr/bin/uv", "kanvas init")):
-            with self.subTest(found=found, uv=uv), mock.patch.object(kanvas, "INSTALLED", True), \
+            with self.subTest(found=found, uv=uv), mock.patch.object(installation, "INSTALLED", True), \
                     mock.patch("shutil.which", return_value=found), \
                     mock.patch.dict(os.environ, {"UV": uv} if uv else {}, clear=False):
                 if not uv:
                     os.environ.pop("UV", None)
-                self.assertEqual(kanvas.command_line("init"), expected)
+                self.assertEqual(installation.command_line("init"), expected)
 
     def test_help_names_the_program_as_typed(self):
         with self.running(installed=True):
-            text = kanvas.build_parser().format_help()
+            text = cli.build_parser().format_help()
         self.assertTrue(text.startswith("usage: kanvas [-h]"), text[:40])
         self.assertIn("\n  kanvas status\n", text)
         with self.running(argv0=os.path.join("tools", "kanvas.py")):
-            text = kanvas.build_parser().format_help()
+            text = cli.build_parser().format_help()
         self.assertTrue(text.startswith("usage: kanvas.py [-h]"), text[:40])
         self.assertIn("\n  kanvas.py start DV-02\n", text)
         with self.running(argv0=""):
-            self.assertTrue(kanvas.build_parser().format_help().startswith("usage: kanvas.py [-h]"))
+            self.assertTrue(cli.build_parser().format_help().startswith("usage: kanvas.py [-h]"))
 
     def test_serve_help_says_which_ports_it_tries(self):
         with mock.patch.object(sys, "stdout", io.StringIO()) as out, self.assertRaises(SystemExit):
-            kanvas.main(["serve", "-h"])
+            cli.main(["serve", "-h"])
         text = " ".join(out.getvalue().split())
         self.assertIn("--port PORT port to serve on (default: 8765), or the next free one up to 19 higher (8784 by default);", text)
         self.assertIn("when a Kanvas already runs on any of these ports, serve opens the board there and returns", text)
 
     def test_missing_board_names_the_init_command(self):
         nowhere = argparse.Namespace()
-        with mock.patch.object(kanvas, "find_board", return_value=None), mock.patch.dict(os.environ):
+        with mock.patch.object(board_files, "find_board", return_value=None), mock.patch.dict(os.environ):
             os.environ.pop("KANVAS_BOARD", None)
             with self.running(installed=True, on_path=True):
-                with self.assertRaisesRegex(kanvas.KanvasError, "Create one with `kanvas init`, or pass --board PATH"):
-                    kanvas.board_path(nowhere)
+                with self.assertRaisesRegex(errors.KanvasError, "Create one with `kanvas init`, or pass --board PATH"):
+                    command_helpers.board_path(nowhere)
             with self.running(installed=True):
-                with self.assertRaisesRegex(kanvas.KanvasError, "`uvx kanvas-board init`"):
-                    kanvas.board_path(nowhere)
+                with self.assertRaisesRegex(errors.KanvasError, "`uvx kanvas-board init`"):
+                    command_helpers.board_path(nowhere)
             with self.running(argv0="kanvas.py"):
-                with self.assertRaisesRegex(kanvas.KanvasError, "`python kanvas.py init`"):
-                    kanvas.board_path(nowhere)
+                with self.assertRaisesRegex(errors.KanvasError, "`python kanvas.py init`"):
+                    command_helpers.board_path(nowhere)
 
     def test_other_messages_name_the_command(self):
         args = argparse.Namespace(board=self.path, id="DV-02", message=None, stdin=False, file=None)
         with self.running(installed=True, on_path=True):
-            with self.assertRaisesRegex(kanvas.KanvasError, 'e.g. `kanvas finish DV-02 -m "Added X; tests pass"`'):
-                kanvas.cmd_finish(args)
-            with self.assertRaisesRegex(kanvas.KanvasError, "upgrade with `uv tool upgrade kanvas-board`"):
-                kanvas.parse_board('{"kanvas": 99}')
+            with self.assertRaisesRegex(errors.KanvasError, 'e.g. `kanvas finish DV-02 -m "Added X; tests pass"`'):
+                write_commands.cmd_finish(args)
+            with self.assertRaisesRegex(errors.KanvasError, "upgrade with `uv tool upgrade kanvas-board`"):
+                board_files.parse_board('{"kanvas": 99}')
         with self.running(argv0="kanvas.py"):
-            with self.assertRaisesRegex(kanvas.KanvasError, "`python kanvas.py finish DV-02 -m"):
-                kanvas.cmd_finish(args)
+            with self.assertRaisesRegex(errors.KanvasError, "`python kanvas.py finish DV-02 -m"):
+                write_commands.cmd_finish(args)
 
     def test_older_agent_copy(self):
         self.assertEqual(self.hint("0.4.0", installed=True, on_path=True),
@@ -2123,7 +2127,7 @@ class InstalledCommandTests(TempBoard):
 
     def test_test_versions_come_before_their_release(self):
         order = ["0.4.0a1", "0.4.0b2", "0.4.0rc1", "0.4.0rc2", "0.4", "0.4.1", "0.10.0rc1", "0.10.0"]
-        self.assertEqual(sorted(order, key=kanvas._version_key), order)
+        self.assertEqual(sorted(order, key=installation._version_key), order)
         self.assertIn("update it to 0.4.0.", self.hint("0.4.0rc1", "0.4.0", installed=True, on_path=True))
         self.assertIn("update it to 0.4.0rc2.", self.hint("0.4.0rc1", "0.4.0rc2", installed=True, on_path=True))
         self.assertIn("newer than your kanvas 0.4.0rc1", self.hint("0.4.0", "0.4.0rc1", installed=True, on_path=True))
@@ -2134,10 +2138,10 @@ class InstalledCommandTests(TempBoard):
         self.assertIsNone(self.hint("0.4.0", "0.5.0.dev1", installed=True, on_path=True))
         self.write_copy("# no version here")
         with self.running(installed=True, on_path=True):
-            self.assertIsNone(kanvas.agent_copy_hint(self.path))
+            self.assertIsNone(installation.agent_copy_hint(self.path))
         shutil.rmtree(os.path.join(self.dir, ".agents"))
         with self.running(installed=True, on_path=True):
-            self.assertIsNone(kanvas.agent_copy_hint(self.path))
+            self.assertIsNone(installation.agent_copy_hint(self.path))
 
     def test_no_hint_when_run_as_a_script(self):
         self.assertIsNone(self.hint("0.4.0", on_path=True))
@@ -2147,7 +2151,7 @@ class InstalledCommandTests(TempBoard):
         with self.running(installed=True, on_path=True):
             out = self.status()
         self.assertTrue(out.endswith(f"\n\nThis project's agent copy is 0.0.1; run `kanvas init` to update it to "
-                                     f"{kanvas.VERSION}.\n"), out)
+                                     f"{release.VERSION}.\n"), out)
         with self.running():
             self.assertNotIn("agent copy", self.status())
 
@@ -2174,7 +2178,7 @@ LEGACY_CANVAS = {
 
 class ImportExportTests(TempBoard):
     def initial_board(self):
-        return kanvas.new_board("empty")
+        return board_files.new_board("empty")
 
     def test_import_legacy_canvas(self):
         src = os.path.join(self.dir, "Project.canvas")
@@ -2239,7 +2243,7 @@ class ImportExportTests(TempBoard):
             html = f.read()
         m = re.search(r'<script id="kanvas-snapshot" type="application/json" data-at="[^"]+" data-name="([^"]+)">(.*?)</script>', html, re.S)
         self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), kanvas.board_name(self.path))
+        self.assertEqual(m.group(1), board_files.board_name(self.path))
         self.assertNotIn("<", m.group(2))
         self.assertEqual(json.loads(m.group(2))["tasks"][0]["desc"], "</script><script>alert(1)</script>")
         self.assertEqual(json.loads(m.group(2))["tasks"][0]["title"], "Café \ud83d")
@@ -2271,23 +2275,23 @@ class ImageTests(TempBoard):
         return path
 
     def test_images_are_kept_once_by_their_hash(self):
-        ref = kanvas.store_image(self.path, PNG)
+        ref = image_files.store_image(self.path, PNG)
         self.assertRegex(ref, r"^kanvas-files/[0-9a-f]{16}\.png$")
-        self.assertEqual(kanvas.store_image(self.path, PNG), ref)
+        self.assertEqual(image_files.store_image(self.path, PNG), ref)
         self.assertEqual(os.listdir(os.path.join(self.dir, "kanvas-files")), [ref.split("/")[1]])
-        with open(kanvas.image_path(self.path, ref), "rb") as f:
+        with open(image_files.image_path(self.path, ref), "rb") as f:
             self.assertEqual(f.read(), PNG)
         for data in (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"<html>", b""):
             with self.subTest(data=data):
-                self.assertRaises(kanvas.KanvasError, kanvas.store_image, self.path, data)
-        self.assertEqual([kanvas.image_type(d) for d in (b"\xff\xd8\xff\xe0", b"GIF89a..", b"RIFF\0\0\0\0WEBPVP8 ")], ["jpg", "gif", "webp"])
+                self.assertRaises(errors.KanvasError, image_files.store_image, self.path, data)
+        self.assertEqual([image_files.image_type(d) for d in (b"\xff\xd8\xff\xe0", b"GIF89a..", b"RIFF\0\0\0\0WEBPVP8 ")], ["jpg", "gif", "webp"])
         for bad in ("kanvas-files/../kanvas.json", "kanvas-files/0123456789abcdef.svg", "elsewhere/0123456789abcdef.png"):
-            self.assertIsNone(kanvas.image_path(self.path, bad))
+            self.assertIsNone(image_files.image_path(self.path, bad))
 
     def test_attach_adds_a_note_with_the_images(self):
         shot = self.write("login [form].png", PNG)
         _, out, _ = self.run_cli("attach", "DV-02", shot, "-m", "The login form after the fix", "--as", "claude")
-        ref = kanvas.store_image(self.path, PNG)
+        ref = image_files.store_image(self.path, PNG)
         note = self.get("DV-02")["notes"][-1]
         self.assertEqual((note["by"], note["text"]), ("claude", f"The login form after the fix\n\n![login (form)]({ref})"))
         self.assertIn(f"![login (form)]({ref})", out)
@@ -2300,8 +2304,8 @@ class ImageTests(TempBoard):
         self.assertEqual(self.raw(), before)
 
     def test_check_warns_about_missing_and_unused_images(self):
-        used = kanvas.store_image(self.path, PNG)
-        unused = kanvas.store_image(self.path, PNG + b"x")
+        used = image_files.store_image(self.path, PNG)
+        unused = image_files.store_image(self.path, PNG + b"x")
         missing = "kanvas-files/ffffffffffffffff.png"
         board = self.board()
         board["tasks"][1]["desc"] = f"![a]({used})"
@@ -2338,16 +2342,16 @@ class ImageTests(TempBoard):
             self.assertNotIn(base64.b64encode(PNG + b"TOKEN=secret").decode("ascii"), f.read())
         self.assertIn(f"image {ref} is missing", self.run_cli("check")[1])
         # Keeping the image whose name a link holds replaces the link, never the file the link points to.
-        real = kanvas.image_path(self.path, kanvas.store_image(self.path, PNG))
+        real = image_files.image_path(self.path, image_files.store_image(self.path, PNG))
         os.remove(real)
         os.symlink(os.path.join("..", "secret.env"), real)
-        kanvas.store_image(self.path, PNG)
+        image_files.store_image(self.path, PNG)
         self.assertFalse(os.path.islink(real))
         with open(os.path.join(self.dir, "secret.env"), "rb") as f:
             self.assertEqual(f.read(), PNG + b"TOKEN=secret")
 
     def test_export_carries_the_images(self):
-        ref = kanvas.store_image(self.path, PNG)
+        ref = image_files.store_image(self.path, PNG)
         board = self.board()
         board["tasks"][1]["desc"] = f"![a]({ref}) and ![gone](kanvas-files/ffffffffffffffff.png)"
         write_board(self.path, board)
@@ -2368,8 +2372,8 @@ class ImageTests(TempBoard):
         self.run_cli("-b", link, "attach", "DV-02", self.write("shot.png", PNG))
         ref = re.search(r"\((kanvas-files/[^)]+)\)", self.get("DV-02")["notes"][-1]["text"]).group(1)
         self.assertTrue(os.path.isfile(os.path.join(self.dir, ref)))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "proj", kanvas.FILES_DIR)))
-        self.assertEqual(kanvas.image_path(link, ref), kanvas.image_path(self.path, ref))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "proj", image_files.FILES_DIR)))
+        self.assertEqual(image_files.image_path(link, ref), image_files.image_path(self.path, ref))
         # Through the real path, the board finds the image it was given through the link.
         self.assertNotIn("missing", self.run_cli("check")[1])
         self.assertIn("and 1 image.", self.run_cli("export", "snap.html")[1])
@@ -2397,10 +2401,10 @@ class ConcurrencyTests(TempBoard):
             f.write = mock.Mock(side_effect=OSError("No space left on device"))
             return f
         before = self.raw()
-        with mock.patch.object(kanvas, "open", side_effect=full_disk, create=True), self.assertRaises(OSError):
-            kanvas.write_text_atomic(self.path, "{}")
+        with mock.patch.object(text_files, "open", side_effect=full_disk, create=True), self.assertRaises(OSError):
+            text_files.write_text_atomic(self.path, "{}")
         with self.assertRaises(UnicodeEncodeError):
-            kanvas.write_text_atomic(self.path, "Lone \ud83d surrogate")
+            text_files.write_text_atomic(self.path, "Lone \ud83d surrogate")
         self.assertEqual(self.raw(), before)
         self.assertEqual([f for f in os.listdir(self.dir) if f.endswith(".tmp")], [])
 
@@ -2413,19 +2417,19 @@ class ConcurrencyTests(TempBoard):
         self.assertFalse(os.path.exists(lock))
 
     def test_writers_outwait_a_lock_left_by_a_crash(self):
-        self.assertLess(kanvas.STALE_LOCK_AGE, kanvas.LOCK_TIMEOUT)
+        self.assertLess(board_files.STALE_LOCK_AGE, board_files.LOCK_TIMEOUT)
         lock = self.path + ".lock"
         open(lock, "w").close()
-        with mock.patch.object(kanvas, "STALE_LOCK_AGE", 0.3), mock.patch.object(kanvas, "LOCK_TIMEOUT", 0.6):
-            kanvas.mutate(self.path, lambda board: kanvas.add_note(kanvas.find_task(board, "DV-02"), "after a crash", "codex"))
+        with mock.patch.object(board_files, "STALE_LOCK_AGE", 0.3), mock.patch.object(board_files, "LOCK_TIMEOUT", 0.6):
+            board_files.mutate(self.path, lambda board: board_model.add_note(board_model.find_task(board, "DV-02"), "after a crash", "codex"))
         self.assertFalse(os.path.exists(lock))
         self.assertEqual(self.get("DV-02")["notes"][-1]["text"], "after a crash")
 
     def test_busy_lock_gives_up_at_the_deadline(self):
         open(self.path + ".lock", "w").close()
-        with mock.patch.object(kanvas, "LOCK_TIMEOUT", 0.2):
-            with self.assertRaisesRegex(kanvas.KanvasError, "Board is busy"):
-                kanvas.mutate(self.path, lambda board: None)
+        with mock.patch.object(board_files, "LOCK_TIMEOUT", 0.2):
+            with self.assertRaisesRegex(errors.KanvasError, "Board is busy"):
+                board_files.mutate(self.path, lambda board: None)
 
     def test_writes_through_a_link_reach_the_board(self):
         link = os.path.join(self.dir, "proj", "kanvas.json")
@@ -2439,24 +2443,24 @@ class ConcurrencyTests(TempBoard):
         self.assertEqual(self.get("DV-02")["notes"][-1]["text"], "through a link")
         # The lock sits next to the real file, so writers through the link wait for the board's lock.
         open(self.path + ".lock", "w").close()
-        with mock.patch.object(kanvas, "LOCK_TIMEOUT", 0.2):
-            with self.assertRaisesRegex(kanvas.KanvasError, "Board is busy"):
-                kanvas.mutate(link, lambda board: None)
+        with mock.patch.object(board_files, "LOCK_TIMEOUT", 0.2):
+            with self.assertRaisesRegex(errors.KanvasError, "Board is busy"):
+                board_files.mutate(link, lambda board: None)
 
     def test_unwritable_folder_is_reported(self):
         started = time.monotonic()
-        with mock.patch.object(kanvas, "LOCK_TIMEOUT", 0.2), mock.patch("os.open", side_effect=PermissionError):
-            with self.assertRaisesRegex(kanvas.KanvasError, "permission denied"):
-                kanvas.mutate(self.path, lambda board: None)
+        with mock.patch.object(board_files, "LOCK_TIMEOUT", 0.2), mock.patch("os.open", side_effect=PermissionError):
+            with self.assertRaisesRegex(errors.KanvasError, "permission denied"):
+                board_files.mutate(self.path, lambda board: None)
         self.assertLess(time.monotonic() - started, 5)
 
 
 class ServerTests(TempBoard):
     def setUp(self):
         super().setUp()
-        self.server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+        self.server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         self.port = self.server.server_address[1]
-        self.name = kanvas.board_name(self.path)
+        self.name = board_files.board_name(self.path)
         self.api = f"/{self.name}/api/board"
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
@@ -2493,7 +2497,7 @@ class ServerTests(TempBoard):
         self.assertFalse(info["stopping"])
         self.assertEqual([b["path"] for b in info["boards"]], [other])
         self.assertEqual(self.raw(), before)
-        self.assertEqual(json.loads(kanvas.read_text_file(self.server.remember))["boards"], [other])
+        self.assertEqual(json.loads(text_files.read_text_file(self.server.remember))["boards"], [other])
         self.assertEqual(self.request("GET", self.api)[0], 404)
         self.assertEqual(self.request("PUT", self.api, b"{}", {"Content-Type": "application/json"})[0], 404)
         self.assertEqual(self.close_board()[0], 404)
@@ -2511,7 +2515,7 @@ class ServerTests(TempBoard):
                 _, headers, body = self.request("GET", api)
                 self.assertEqual(self.close_board(name)[0], 200)
                 replacement_name = json.loads(self.open_board(replacement)[2])["name"]
-                before = kanvas.read_text_file(replacement)
+                before = text_files.read_text_file(replacement)
                 stale_edit = json.loads(body)
                 stale_edit["title"] = "Edit from the closed tab"
                 status, _, _ = self.request("PUT", api, json.dumps(stale_edit).encode("utf-8"),
@@ -2519,7 +2523,7 @@ class ServerTests(TempBoard):
                 # A 409 is unsafe too: the browser would replay the change onto its response.
                 self.assertEqual(status, 404)
                 self.assertEqual(self.request("GET", api)[0], 404)
-                self.assertEqual(kanvas.read_text_file(replacement), before)
+                self.assertEqual(text_files.read_text_file(replacement), before)
                 self.assertNotEqual(replacement_name, name)
                 self.assertEqual(self.request("GET", f"/{replacement_name}/api/board")[0], 200)
                 self.assertEqual(json.loads(self.open_board(original)[2])["name"], name)
@@ -2557,9 +2561,9 @@ class ServerTests(TempBoard):
 
     def test_close_cli_with_no_server_is_harmless(self):
         before = self.raw()
-        with mock.patch.object(kanvas, "find_running", return_value=None), \
+        with mock.patch.object(running_server, "find_running", return_value=None), \
                 mock.patch.object(sys, "stdout", io.StringIO()) as out:
-            self.assertEqual(kanvas.main(["-b", self.path, "close"]), 0)
+            self.assertEqual(cli.main(["-b", self.path, "close"]), 0)
         self.assertIn("not running", out.getvalue())
         self.assertEqual(self.raw(), before)
 
@@ -2584,7 +2588,7 @@ class ServerTests(TempBoard):
     def test_starting_skips_the_host_name_lookup(self):
         """socket.getfqdn, which HTTPServer calls on start, can take half a minute on macOS."""
         with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn was called")):
-            server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+            server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
         server.server_close()
         self.assertEqual(server.server_name, "127.0.0.1")
 
@@ -2593,7 +2597,7 @@ class ServerTests(TempBoard):
             busy.bind(("127.0.0.1", 0))
             busy.listen()
             port = busy.getsockname()[1]
-            server = kanvas.start_server(self.path, "127.0.0.1", port, quiet=True)
+            server = board_server.start_server(self.path, "127.0.0.1", port, quiet=True)
         server.server_close()
         self.assertIn(server.server_address[1], range(port + 1, port + 20))
 
@@ -2621,7 +2625,7 @@ class ServerTests(TempBoard):
         status, headers2, body = self.put(current, headers["ETag"])
         self.assertEqual(status, 200)
         self.assertEqual(body, self.raw())
-        self.assertEqual(headers2["ETag"], kanvas.etag_of(self.raw()))
+        self.assertEqual(headers2["ETag"], board_files.etag_of(self.raw()))
         self.assertEqual(self.get("DV-04")["state"], "todo")
         self.assertEqual(self.get("DV-02")["notes"][0]["text"], "agent wrote first")
 
@@ -2631,10 +2635,10 @@ class ServerTests(TempBoard):
         self.assertEqual(self.put(board, ctype="text/plain")[0], 415)
         bad = json.loads(before)
         bad["tasks"][0]["state"] = "finished"
-        self.assertEqual(self.put(bad, kanvas.etag_of(before))[0], 400)
+        self.assertEqual(self.put(bad, board_files.etag_of(before))[0], 400)
         dup = json.loads(before)
         dup["tasks"].append(dict(dup["tasks"][0]))
-        self.assertEqual(self.put(dup, kanvas.etag_of(before))[0], 400)
+        self.assertEqual(self.put(dup, board_files.etag_of(before))[0], 400)
         status, _, _ = self.request("GET", self.api, headers={"Host": "evil.example:8765"})
         self.assertEqual(status, 403)
         status, _, _ = self.request("PUT", self.api, b"{}", {"Host": "evil.example", "Content-Type": "application/json"})
@@ -2645,7 +2649,7 @@ class ServerTests(TempBoard):
         before = self.raw()
         for bad, message in WRONG_TYPES:
             with self.subTest(message=message):
-                status, _, body = self.put(dict(kanvas.new_board(), tasks=[bad]), kanvas.etag_of(before))
+                status, _, body = self.put(dict(board_files.new_board(), tasks=[bad]), board_files.etag_of(before))
                 self.assertEqual((status, json.loads(body)["error"]), (400, message))
         self.assertEqual(self.raw(), before)
 
@@ -2658,11 +2662,11 @@ class ServerTests(TempBoard):
         self.assertIn("If-Match", json.loads(body)["error"])
         for partial in ({}, {"kanvas": 1, "title": "Test", "groups": []}):
             with self.subTest(partial=partial):
-                status, _, body = self.put(partial, kanvas.etag_of(before))
+                status, _, body = self.put(partial, board_files.etag_of(before))
                 self.assertEqual((status, json.loads(body)["error"]), (400, "Expected a board with its task list"))
-        self.assertEqual(self.put({"tasks": None}, kanvas.etag_of(before))[0], 400)
+        self.assertEqual(self.put({"tasks": None}, board_files.etag_of(before))[0], 400)
         self.assertEqual(self.raw(), before)
-        status, headers, _ = self.put(board, kanvas.etag_of(before))
+        status, headers, _ = self.put(board, board_files.etag_of(before))
         self.assertEqual(status, 200)
         # A board whose tasks were all deleted still has its task list.
         self.assertEqual(self.put(dict(board, tasks=[]), headers["ETag"])[0], 200)
@@ -2675,7 +2679,7 @@ class ServerTests(TempBoard):
                 with self.subTest(length=length, method=method), \
                         socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
                     s.sendall(f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nContent-Type: application/json\r\n"
-                              f"If-Match: {kanvas.etag_of(before)}\r\nContent-Length: {length}\r\n\r\n".encode("ascii"))
+                              f"If-Match: {board_files.etag_of(before)}\r\nContent-Length: {length}\r\n\r\n".encode("ascii"))
                     status = s.makefile("rb").readline().split()[1]
                     self.assertEqual(status, b"400")
         self.assertEqual(self.raw(), before)
@@ -2686,7 +2690,7 @@ class ServerTests(TempBoard):
         status, _, body = self.request("POST", files, PNG, {"Content-Type": "image/png"})
         self.assertEqual(status, 200)
         ref = json.loads(body)["path"]
-        self.assertEqual(ref, kanvas.store_image(self.path, PNG))
+        self.assertEqual(ref, image_files.store_image(self.path, PNG))
         status, headers, body = self.request("GET", f"/{self.name}/{ref}")
         self.assertEqual((status, body, headers["Content-Type"]), (200, PNG, "image/png"))
         self.assertIn("immutable", headers["Cache-Control"])
@@ -2729,7 +2733,7 @@ class ServerTests(TempBoard):
         for name in ("0123456789abcdef.png", "fedcba9876543210.png"):
             with self.subTest(name=name):
                 self.assertEqual(self.request("GET", f"/{self.name}/kanvas-files/{name}")[0], 404)
-        ref = kanvas.store_image(self.path, PNG)
+        ref = image_files.store_image(self.path, PNG)
         status, _, body = self.request("GET", f"/{self.name}/{ref}")
         self.assertEqual((status, body), (200, PNG))
 
@@ -2767,7 +2771,7 @@ class ServerTests(TempBoard):
         self.assertIn(b'href="/other/"', body)
         self.assertIn(f'href="/{self.name}/"'.encode(), body)
         listing = json.loads(self.request("GET", "/api/boards")[2])
-        self.assertEqual(listing["kanvas"], kanvas.VERSION)
+        self.assertEqual(listing["kanvas"], release.VERSION)
         self.assertEqual([(b["name"], b["title"]) for b in listing["boards"]], [(self.name, "Test"), ("other", "Other")])
         self.assertEqual(self.request("GET", "/other")[1]["Location"], "/other/")
         self.assertIn(b"<title>Kanvas</title>", self.request("GET", "/other/")[2])
@@ -2793,7 +2797,7 @@ class ServerTests(TempBoard):
 
     def test_the_boards_page_says_once_how_to_open_a_board(self):
         hint = b"Run <code>kanvas serve</code> in a project to open its board here."
-        empty = kanvas.start_server(None, "127.0.0.1", 0, quiet=True)
+        empty = board_server.start_server(None, "127.0.0.1", 0, quiet=True)
         threading.Thread(target=empty.serve_forever, daemon=True).start()
         self.addCleanup(empty.server_close)
         self.addCleanup(empty.shutdown)
@@ -2835,9 +2839,9 @@ class ServerTests(TempBoard):
     def test_serve_finds_a_kanvas_that_took_a_later_port(self):
         """A Kanvas that took port + 2 while the ports below were busy is found once they are free again."""
         for _ in range(10):
-            server = kanvas.start_server(self.path, "127.0.0.1", 0, quiet=True)
+            server = board_server.start_server(self.path, "127.0.0.1", 0, quiet=True)
             port = server.server_address[1]
-            if kanvas.port_free("127.0.0.1", port - 2) and kanvas.port_free("127.0.0.1", port - 1):
+            if running_server.port_free("127.0.0.1", port - 2) and running_server.port_free("127.0.0.1", port - 1):
                 break
             server.server_close()
         else:
@@ -2854,23 +2858,23 @@ class ServerTests(TempBoard):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8"))
         self.assertIn(f"Opened in the Kanvas already running: http://127.0.0.1:{port}/other/", proc.stdout.decode("utf-8"))
         self.assertEqual([b["name"] for b in server.board_list()], [self.name, "other"])
-        self.assertTrue(kanvas.port_free("127.0.0.1", port - 2))
+        self.assertTrue(running_server.port_free("127.0.0.1", port - 2))
 
     def test_finding_a_kanvas_probes_only_taken_ports(self):
         """Connecting to a closed port takes seconds on Windows."""
         answer = mock.MagicMock()
         answer.__enter__.return_value.read.return_value = json.dumps({"kanvas": "9.9", "boards": []}).encode("utf-8")
-        with mock.patch.object(kanvas, "port_free", side_effect=lambda host, p: p != 40019), \
-                mock.patch.object(kanvas.LOCAL, "open", return_value=answer) as probe:
-            self.assertEqual(kanvas.find_running(40000), ("http://127.0.0.1:40019/", "9.9"))
+        with mock.patch.object(running_server, "port_free", side_effect=lambda host, p: p != 40019), \
+                mock.patch.object(running_server.LOCAL, "open", return_value=answer) as probe:
+            self.assertEqual(running_server.find_running(40000), ("http://127.0.0.1:40019/", "9.9"))
         self.assertEqual([c[0][0] for c in probe.call_args_list], ["http://127.0.0.1:40019/api/boards"])
-        with mock.patch.object(kanvas, "port_free", return_value=True), mock.patch.object(kanvas.LOCAL, "open") as probe:
-            self.assertIsNone(kanvas.find_running(40000))
+        with mock.patch.object(running_server, "port_free", return_value=True), mock.patch.object(running_server.LOCAL, "open") as probe:
+            self.assertIsNone(running_server.find_running(40000))
         probe.assert_not_called()
 
     def phone_server(self):
         """A listener like the one `serve --tailscale` adds, here on another local port."""
-        phone = kanvas.BoardServer(("127.0.0.1", 0), hosts=frozenset({"box.tail1.ts.net", "box", "100.64.0.7"}), quiet=True, share=self.server)
+        phone = board_server.BoardServer(("127.0.0.1", 0), hosts=frozenset({"box.tail1.ts.net", "box", "100.64.0.7"}), quiet=True, share=self.server)
         threading.Thread(target=phone.serve_forever, daemon=True).start()
         self.addCleanup(phone.server_close)
         self.addCleanup(phone.shutdown)
@@ -2900,7 +2904,7 @@ class ServerTests(TempBoard):
         board = json.loads(self.raw())
         board["tasks"][3]["state"] = "todo"
         status, _ = self.phone_request(port, "PUT", self.api, "box", json.dumps(board).encode("utf-8"),
-                                       {"Content-Type": "application/json", "If-Match": kanvas.etag_of(self.raw())})
+                                       {"Content-Type": "application/json", "If-Match": board_files.etag_of(self.raw())})
         self.assertEqual(status, 200)
         self.assertEqual(self.get("DV-04")["state"], "todo")
 
@@ -2929,7 +2933,7 @@ class ServerTests(TempBoard):
         # `tailscale serve` passes phones on to this computer's own address, by its Tailscale name.
         self.open_to_phone()
         self.assertEqual(json.loads(self.request("GET", "/api/boards", headers={"Host": "box.tail1.ts.net"})[2])["boards"], names_only)
-        handler = kanvas.BoardHandler.__new__(kanvas.BoardHandler)
+        handler = request_handler.BoardHandler.__new__(request_handler.BoardHandler)
         for address, host, local in (("127.0.0.1", "127.0.0.1:8765", True), ("::1", "[::1]:8765", True), ("127.0.0.1", "localhost", True),
                                      ("100.64.0.9", "127.0.0.1:8765", False), ("127.0.0.1", "box.tail1.ts.net", False),
                                      ("192.168.1.5", "localhost:8765", False), ("127.0.0.1", "", False)):
@@ -2941,10 +2945,10 @@ class ServerTests(TempBoard):
         port = self.phone_server()
         board = json.loads(self.raw())
         board["tasks"][3]["state"] = "todo"
-        body, headers = json.dumps(board).encode("utf-8"), {"Content-Type": "application/json", "If-Match": kanvas.etag_of(self.raw())}
+        body, headers = json.dumps(board).encode("utf-8"), {"Content-Type": "application/json", "If-Match": board_files.etag_of(self.raw())}
         open(self.path + ".lock", "w").close()
         self.addCleanup(os.remove, self.path + ".lock")
-        with mock.patch.object(kanvas, "LOCK_TIMEOUT", 0.2):
+        with mock.patch.object(board_files, "LOCK_TIMEOUT", 0.2):
             status, reply = self.phone_request(port, "PUT", self.api, "box", body, headers)
             self.assertEqual((status, json.loads(reply)["error"]), (503, "The computer running Kanvas could not save the board"))
             status, _, reply = self.request("PUT", self.api, body, headers)
@@ -2954,8 +2958,8 @@ class ServerTests(TempBoard):
     def open_to_phone(self, magic=True):
         """POST to open the boards to phones, with Tailscale and its listener stood in for."""
         listener = mock.Mock()
-        with mock.patch.object(kanvas, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", magic)), \
-                mock.patch.object(kanvas, "BoardServer", return_value=listener) as made:
+        with mock.patch.object(tailnet, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", magic)), \
+                mock.patch.object(board_server, "BoardServer", return_value=listener) as made:
             status, _, body = self.request("POST", f"/{self.name}/api/phone", b"{}", {"Content-Type": "application/json"})
         self.addCleanup(setattr, self.server, "phone_listener", None)
         return status, json.loads(body), made, listener
@@ -2980,7 +2984,7 @@ class ServerTests(TempBoard):
         self.assertEqual(info["urls"], [f"http://100.64.0.7:{self.port}/{self.name}/"])
 
     def test_opening_to_phones_says_what_tailscale_is_missing(self):
-        with mock.patch.object(kanvas, "tailscale_self", side_effect=kanvas.KanvasError("Tailscale is not installed here.")):
+        with mock.patch.object(tailnet, "tailscale_self", side_effect=errors.KanvasError("Tailscale is not installed here.")):
             status, _, body = self.request("POST", f"/{self.name}/api/phone", b"{}", {"Content-Type": "application/json"})
         self.assertEqual((status, json.loads(body)["error"]), (503, "Tailscale is not installed here."))
 
@@ -3059,12 +3063,12 @@ class ServerTests(TempBoard):
         self.assertEqual(self.request("DELETE", f"/{self.name}/api/phone", b"{}", {"Content-Type": "application/json"})[0], 200)
 
     def test_qr_codes_hold_the_address(self):
-        m = kanvas.qr_matrix("http://box.tail1.ts.net:8765/kanvas/")
+        m = qr_codes.qr_matrix("http://box.tail1.ts.net:8765/kanvas/")
         self.assertEqual(len(m), 29)  # version 3
         for x, y in ((0, 0), (len(m) - 7, 0), (0, len(m) - 7)):
             self.assertEqual([m[y][x + i] for i in range(7)], [True] * 7)  # finder patterns
-        self.assertEqual(len(kanvas.qr_matrix("http://h/" + "x" * 300)), 69)  # version 13
-        lines = kanvas.qr_text("http://h/").splitlines()
+        self.assertEqual(len(qr_codes.qr_matrix("http://h/" + "x" * 300)), 69)  # version 13
+        lines = qr_codes.qr_text("http://h/").splitlines()
         self.assertEqual(len(lines), (21 + 5) // 2)
 
     def test_a_board_opened_in_a_kanvas_open_to_phones_gets_its_phone_addresses(self):
@@ -3072,7 +3076,7 @@ class ServerTests(TempBoard):
         status, _, body = self.open_board(self.other_project())
         self.assertEqual(json.loads(body)["phone"], ["http://box.tail1.ts.net:8765/other/", "http://100.64.0.7:8765/other/"])
         url = f"http://127.0.0.1:{self.port}/"
-        self.assertEqual(kanvas.join_running(url, self.path), (url + f"{self.name}/", [f"http://box.tail1.ts.net:8765/{self.name}/", f"http://100.64.0.7:8765/{self.name}/"]))
+        self.assertEqual(running_server.join_running(url, self.path), (url + f"{self.name}/", [f"http://box.tail1.ts.net:8765/{self.name}/", f"http://100.64.0.7:8765/{self.name}/"]))
 
     def browser_after_agent(self, op, *agent_args):
         """The page loads the board, an agent runs a command, then the page saves `op`.
@@ -3154,10 +3158,10 @@ class ServerTests(TempBoard):
         board = json.loads(self.raw())
         board["tasks"][3]["state"] = "todo"
         status, _, _ = self.request("PUT", self.api, json.dumps(board, indent=None).encode("utf-8"),
-                                    {"Content-Type": "application/json", "If-Match": kanvas.etag_of(self.raw())})
+                                    {"Content-Type": "application/json", "If-Match": board_files.etag_of(self.raw())})
         self.assertEqual(status, 200)
         text = self.raw().decode("utf-8")
-        self.assertEqual(text, kanvas.dumps(kanvas.parse_board(text)))
+        self.assertEqual(text, board_files.dumps(board_files.parse_board(text)))
 
 
 class RememberTests(TempBoard):
@@ -3168,7 +3172,7 @@ class RememberTests(TempBoard):
         self.state = os.path.join(self.dir, "state", "boards.json")
 
     def start(self, path=None):
-        server = kanvas.start_server(path, "127.0.0.1", 0, quiet=True, remember=self.state)
+        server = board_server.start_server(path, "127.0.0.1", 0, quiet=True, remember=self.state)
         self.addCleanup(server.server_close)
         return server
 
@@ -3184,7 +3188,7 @@ class RememberTests(TempBoard):
 
     def test_closing_the_last_board_is_remembered_and_reopening_cancels_shutdown(self):
         server = self.start(self.path)
-        name = kanvas.board_name(self.path)
+        name = board_files.board_name(self.path)
         self.assertTrue(server.remove_board(name))
         self.assertEqual(self.remembered()["boards"], [])
         self.assertIsNotNone(server.stop_at)
@@ -3198,27 +3202,27 @@ class RememberTests(TempBoard):
         server = self.start(self.path)
         other = self.other("other")
         server.add_board(other)
-        name = kanvas.board_name(self.path)
+        name = board_files.board_name(self.path)
         moved = self.path + ".moved"
         os.rename(self.path, moved)
-        with mock.patch.object(kanvas.time, "monotonic", return_value=10):
+        with mock.patch.object(time, "monotonic", return_value=10):
             server.service_actions()
         self.assertEqual(server.board_path(name), self.path)
         os.rename(moved, self.path)
-        with mock.patch.object(kanvas.time, "monotonic", return_value=20):
+        with mock.patch.object(time, "monotonic", return_value=20):
             server.service_actions()
         self.assertNotIn(name, server.missing_boards)
         with open(self.path, "w") as f:
             f.write("not JSON")
         server.service_actions()
         self.assertEqual(server.board_path(name), self.path)
-        with mock.patch.object(kanvas.os, "stat", side_effect=PermissionError):
+        with mock.patch.object(os, "stat", side_effect=PermissionError):
             server.service_actions()
         self.assertEqual(server.board_path(name), self.path)
         os.remove(self.path)
-        with mock.patch.object(kanvas.time, "monotonic", return_value=30):
+        with mock.patch.object(time, "monotonic", return_value=30):
             server.service_actions()
-        with mock.patch.object(kanvas.time, "monotonic", return_value=33):
+        with mock.patch.object(time, "monotonic", return_value=33):
             server.service_actions()
         self.assertIsNone(server.board_path(name))
         self.assertEqual(self.remembered()["boards"], [other])
@@ -3230,12 +3234,12 @@ class RememberTests(TempBoard):
         first.add_board(other)
         first.add_board(gone)
         self.assertEqual(self.remembered(), {"boards": [self.path, other, gone], "phone": False,
-                                            "names": {kanvas.board_name(path): os.path.normcase(os.path.realpath(path))
+                                            "names": {board_files.board_name(path): os.path.normcase(os.path.realpath(path))
                                                       for path in (self.path, other, gone)}})
         first.server_close()
         os.remove(gone)
         again = self.start()
-        self.assertEqual([(b["name"], b["path"]) for b in again.board_list()], [(kanvas.board_name(self.path), self.path), ("other", other)])
+        self.assertEqual([(b["name"], b["path"]) for b in again.board_list()], [(board_files.board_name(self.path), self.path), ("other", other)])
         self.assertFalse(again.phone_wanted)
         self.assertEqual(self.remembered()["boards"], [self.path, other])
 
@@ -3258,9 +3262,9 @@ class RememberTests(TempBoard):
         server = self.start(self.path)
         server.add_board(original)
         os.remove(original)
-        with mock.patch.object(kanvas.time, "monotonic", return_value=10):
+        with mock.patch.object(time, "monotonic", return_value=10):
             server.service_actions()
-        with mock.patch.object(kanvas.time, "monotonic", return_value=13):
+        with mock.patch.object(time, "monotonic", return_value=13):
             server.service_actions()
         self.assertIsNone(server.board_path("project"))
         server.server_close()
@@ -3286,7 +3290,7 @@ class RememberTests(TempBoard):
                 with open(self.state, "w") as f:
                     json.dump({"boards": [self.path], "names": names}, f)
                 server = self.start()
-                self.assertEqual(server.board_names, {kanvas.board_name(self.path): os.path.normcase(os.path.realpath(self.path))})
+                self.assertEqual(server.board_names, {board_files.board_name(self.path): os.path.normcase(os.path.realpath(self.path))})
                 self.assertEqual([b["path"] for b in server.board_list()], [self.path])
                 server.server_close()
 
@@ -3322,8 +3326,8 @@ class RememberTests(TempBoard):
 
     def test_phone_access_is_remembered(self):
         server = self.start(self.path)
-        with mock.patch.object(kanvas, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", True)), \
-                mock.patch.object(kanvas, "BoardServer"):
+        with mock.patch.object(tailnet, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", True)), \
+                mock.patch.object(board_server, "BoardServer"):
             server.open_to_phone()
         self.assertTrue(self.remembered()["phone"])
         self.assertTrue(self.start().phone_wanted)
@@ -3332,8 +3336,8 @@ class RememberTests(TempBoard):
 
     def test_phone_access_waits_for_tailscale(self):
         server = self.start(self.path)
-        answers = [kanvas.KanvasError("Tailscale is not connected (Stopped)."), ("100.64.0.7", "box.tail1.ts.net", True)]
-        with mock.patch.object(kanvas, "tailscale_self", side_effect=answers), mock.patch.object(kanvas, "BoardServer"):
+        answers = [errors.KanvasError("Tailscale is not connected (Stopped)."), ("100.64.0.7", "box.tail1.ts.net", True)]
+        with mock.patch.object(tailnet, "tailscale_self", side_effect=answers), mock.patch.object(board_server, "BoardServer"):
             server.open_to_phone_soon(tries=3, wait=0.01)
             for _ in range(200):
                 if server.phone:
@@ -3350,13 +3354,13 @@ class RememberTests(TempBoard):
                  ("posix", "linux", {"KANVAS_STATE_DIR": "/elsewhere"}, "/elsewhere/boards.json"))
         for name, platform, env, expected in cases:
             with self.subTest(platform=platform, env=env), mock.patch.dict(os.environ, env, clear=False), \
-                    mock.patch.object(kanvas.os, "name", name), mock.patch.object(kanvas.sys, "platform", platform):
+                    mock.patch.object(os, "name", name), mock.patch.object(sys, "platform", platform):
                 if "KANVAS_STATE_DIR" not in env:
                     os.environ.pop("KANVAS_STATE_DIR")
                 if not env:
                     os.environ.pop("XDG_STATE_HOME", None)
                 # Run on Windows, the other systems' paths come out with backslashes.
-                self.assertEqual(os.path.normpath(kanvas.state_file()), os.path.normpath(expected))
+                self.assertEqual(os.path.normpath(user_state.state_file()), os.path.normpath(expected))
 
 
 class ServiceTests(unittest.TestCase):
@@ -3365,20 +3369,20 @@ class ServiceTests(unittest.TestCase):
     CMD = ["/home/a b/.local/bin/kanvas", "serve", "--saved", "--no-open"]
 
     def test_the_systemd_unit_quotes_the_command(self):
-        unit = kanvas.systemd_unit(["/x/100% sure/kanvas", 'say "hi"'])
+        unit = login_service.systemd_unit(["/x/100% sure/kanvas", 'say "hi"'])
         self.assertIn('ExecStart="/x/100%% sure/kanvas" "say \\"hi\\""\n', unit)
         self.assertIn("Restart=on-failure", unit)
         self.assertIn("WantedBy=default.target", unit)
 
     def test_the_launch_agent_runs_at_login(self):
         import plistlib
-        plist = plistlib.loads(kanvas.launchd_plist(self.CMD))
+        plist = plistlib.loads(login_service.launchd_plist(self.CMD))
         self.assertEqual((plist["Label"], plist["ProgramArguments"], plist["RunAtLoad"]), ("kanvas", self.CMD, True))
 
     def test_the_windows_task_runs_at_logon(self):
         import xml.etree.ElementTree as ET
         with mock.patch.dict(os.environ, {"USERDOMAIN": "PC", "USERNAME": "a&b"}):
-            xml = kanvas.windows_task(["C:\\Py thon\\pythonw.exe", "C:\\k\\kanvas.py", "serve", "--saved"])
+            xml = login_service.windows_task(["C:\\Py thon\\pythonw.exe", "C:\\k\\kanvas.py", "serve", "--saved"])
         ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
         root = ET.fromstring(xml.split("\n", 1)[1])
         self.assertEqual(root.find(".//t:LogonTrigger/t:UserId", ns).text, "PC\\a&b")
@@ -3386,10 +3390,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(root.find(".//t:Exec/t:Arguments", ns).text, "C:\\k\\kanvas.py serve --saved")
 
     def test_a_kanvas_run_by_uvx_is_not_installed_as_a_service(self):
-        with mock.patch.object(kanvas, "INSTALLED", True), \
-                mock.patch.object(kanvas.sys, "prefix", os.path.join(os.sep, "c", "uv", "archive-v0", "x")):
-            with self.assertRaisesRegex(kanvas.KanvasError, "uv tool install kanvas-board"):
-                kanvas.service_command()
+        with mock.patch.object(installation, "INSTALLED", True), \
+                mock.patch.object(sys, "prefix", os.path.join(os.sep, "c", "uv", "archive-v0", "x")):
+            with self.assertRaisesRegex(errors.KanvasError, "uv tool install kanvas-board"):
+                login_service.service_command()
 
     @unittest.skipIf(os.name == "nt" or sys.platform == "darwin", "the systemd service")
     def test_install_and_uninstall_on_linux(self):
@@ -3397,33 +3401,33 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, config, True)
         unit = os.path.join(config, "systemd", "user", "kanvas.service")
         out = io.StringIO()
-        running = ("http://127.0.0.1:40000/", kanvas.VERSION)
+        running = ("http://127.0.0.1:40000/", release.VERSION)
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": config}), \
-                mock.patch.object(kanvas, "run_quiet", return_value=(0, "")) as run, \
-                mock.patch.object(kanvas, "find_running", side_effect=[None, running, None]) as find, \
+                mock.patch.object(login_service, "run_quiet", return_value=(0, "")) as run, \
+                mock.patch.object(running_server, "find_running", side_effect=[None, running, None]) as find, \
                 mock.patch.object(sys, "stdout", out):
             calls = mock.Mock()
             calls.attach_mock(run, "run")
             calls.attach_mock(find, "find")
-            self.assertEqual(kanvas.main(["service", "install", "--tailscale"]), 0)
+            self.assertEqual(cli.main(["service", "install", "--tailscale"]), 0)
             with open(unit) as f:
                 self.assertIn("serve --saved --no-open", f.read().replace('"', ""))
             # The search for a Kanvas started by hand comes after the service's own one stops, and before it starts again.
             self.assertEqual(calls.mock_calls, [mock.call.run(["systemctl", "--user", "stop", "kanvas.service"]),
-                                                mock.call.find(kanvas.DEFAULT_PORT),
+                                                mock.call.find(running_server.DEFAULT_PORT),
                                                 mock.call.run(["systemctl", "--user", "daemon-reload"]),
                                                 mock.call.run(["systemctl", "--user", "enable", "--now", "kanvas.service"]),
-                                                mock.call.find(kanvas.DEFAULT_PORT)])
+                                                mock.call.find(running_server.DEFAULT_PORT)])
             self.assertIn("Open http://127.0.0.1:40000/\n", out.getvalue())
-            with open(kanvas.state_file()) as f:
+            with open(user_state.state_file()) as f:
                 self.assertTrue(json.load(f)["phone"])
             run.return_value = (1, "Failed to connect to bus")
-            with self.assertRaisesRegex(kanvas.KanvasError, "Failed to connect to bus"):
-                kanvas.service_install(False)
+            with self.assertRaisesRegex(errors.KanvasError, "Failed to connect to bus"):
+                login_service.service_install(False)
             run.return_value = (0, "")
-            self.assertEqual(kanvas.main(["service", "uninstall"]), 0)
+            self.assertEqual(cli.main(["service", "uninstall"]), 0)
             self.assertFalse(os.path.exists(unit))
-        os.remove(kanvas.state_file())
+        os.remove(user_state.state_file())
         self.assertIn("Kanvas now starts when you log in", out.getvalue())
         self.assertIn("Kanvas no longer starts when you log in.", out.getvalue())
 
@@ -3432,17 +3436,17 @@ class ServiceTests(unittest.TestCase):
         """Service files in a temporary folder, system commands that succeed without running, and Kanvas's ports from `port` on."""
         folder = tempfile.mkdtemp(prefix="kanvas-config-")
         self.addCleanup(shutil.rmtree, folder, True)
-        with mock.patch.object(kanvas, "service_paths", return_value=os.path.join(folder, "kanvas.service")), \
-                mock.patch.object(kanvas, "run_quiet", return_value=(0, "")), \
-                mock.patch.object(kanvas, "DEFAULT_PORT", port), mock.patch.object(sys, "stdout", io.StringIO()) as out:
+        with mock.patch.object(login_service, "service_paths", return_value=os.path.join(folder, "kanvas.service")), \
+                mock.patch.object(login_service, "run_quiet", return_value=(0, "")), \
+                mock.patch.object(running_server, "DEFAULT_PORT", port), mock.patch.object(sys, "stdout", io.StringIO()) as out:
             yield out
 
     def kanvas_above_free_ports(self):
         """Start a Kanvas on a port with the two ports below it free, as one that took port + 2; return its port."""
         for _ in range(10):
-            server = kanvas.start_server(None, "127.0.0.1", 0, quiet=True)
+            server = board_server.start_server(None, "127.0.0.1", 0, quiet=True)
             port = server.server_address[1]
-            if kanvas.port_free("127.0.0.1", port - 2) and kanvas.port_free("127.0.0.1", port - 1):
+            if running_server.port_free("127.0.0.1", port - 2) and running_server.port_free("127.0.0.1", port - 1):
                 break
             server.server_close()
         else:
@@ -3455,17 +3459,17 @@ class ServiceTests(unittest.TestCase):
     def test_status_sees_a_kanvas_on_any_of_its_ports(self):
         port = self.kanvas_above_free_ports()
         with self.system(port - 2) as out:
-            self.assertEqual(kanvas.main(["service", "status"]), 0)
+            self.assertEqual(cli.main(["service", "status"]), 0)
         self.assertIn(f"Running: yes, at http://127.0.0.1:{port}/\n", out.getvalue())
 
     def test_install_waits_for_the_service_to_answer(self):
-        running = ("http://127.0.0.1:40002/", kanvas.VERSION)
-        with self.system(40000) as out, mock.patch.object(kanvas, "find_running", side_effect=[None, None, None, running]) as find:
-            self.assertEqual(kanvas.main(["service", "install"]), 0)
+        running = ("http://127.0.0.1:40002/", release.VERSION)
+        with self.system(40000) as out, mock.patch.object(running_server, "find_running", side_effect=[None, None, None, running]) as find:
+            self.assertEqual(cli.main(["service", "install"]), 0)
         self.assertEqual(find.call_args_list, [mock.call(40000)] * 4)
         self.assertIn("Open http://127.0.0.1:40002/\n", out.getvalue())
-        with self.system(40000) as out, mock.patch.object(kanvas, "find_running", return_value=None):
-            kanvas.service_install(False, wait=0)
+        with self.system(40000) as out, mock.patch.object(running_server, "find_running", return_value=None):
+            login_service.service_install(False, wait=0)
         self.assertIn("It has not answered yet; `kanvas service status` says when it runs.\n", out.getvalue())
 
     def test_install_says_when_a_kanvas_started_by_hand_keeps_the_boards(self):
@@ -3473,12 +3477,12 @@ class ServiceTests(unittest.TestCase):
         port = self.kanvas_above_free_ports()
         for args, again in (([], "kanvas service install"), (["--tailscale"], "kanvas service install --tailscale")):
             with self.subTest(args=args), self.system(port - 2) as out:
-                self.assertEqual(kanvas.main(["service", "install", *args]), 0)
+                self.assertEqual(cli.main(["service", "install", *args]), 0)
                 text = out.getvalue()
                 self.assertIn(f"Kanvas already runs at http://127.0.0.1:{port}/, started with `kanvas serve`", text)
                 self.assertIn(f"stop it (Ctrl+C in its terminal) and run `{again}` again.", text)
                 self.assertNotIn("Open ", text)
-        os.remove(kanvas.state_file())
+        os.remove(user_state.state_file())
 
 
 
@@ -3494,7 +3498,7 @@ class ServeWithoutBoardTests(unittest.TestCase):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="kanvas-serve-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.addCleanup(os.chdir, os.getcwd())
-        if kanvas.find_board(self.dir):
+        if board_files.find_board(self.dir):
             self.skipTest("a kanvas.json above the temporary folder would be served")
 
     def project(self):
@@ -3515,13 +3519,13 @@ class ServeWithoutBoardTests(unittest.TestCase):
         reply = {"return_value": answer} if isinstance(answer, str) else {"side_effect": answer}
         started = {"side_effect": start} if start else {"return_value": self.server}
         with mock.patch.dict(os.environ), mock.patch("builtins.input", **reply) as self.ask, \
-                mock.patch.object(kanvas, "start_server", **started) as self.start, \
-                mock.patch.object(kanvas, "find_running", return_value=None), \
+                mock.patch.object(board_server, "start_server", **started) as self.start, \
+                mock.patch.object(running_server, "find_running", return_value=None), \
                 mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout), \
                 mock.patch.object(sys, "stderr", stderr):
             os.environ.pop("KANVAS_BOARD", None)
             os.environ.update(env or {})
-            code = kanvas.main(["serve", "--no-open", *args])
+            code = cli.main(["serve", "--no-open", *args])
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_without_a_terminal_serve_names_init_and_creates_nothing(self):
@@ -3548,7 +3552,7 @@ class ServeWithoutBoardTests(unittest.TestCase):
                 board = os.path.join(top, "kanvas.json")
                 self.assertTrue(os.path.isfile(board))
                 self.assertTrue(os.path.isfile(os.path.join(top, ".agents", "skills", "kanvas", "SKILL.md")))
-                self.assertIn(f"Kanvas {kanvas.VERSION} in {top}, the top folder of this git repository", out)
+                self.assertIn(f"Kanvas {release.VERSION} in {top}, the top folder of this git repository", out)
                 self.assertIn("created   kanvas.json", out)
                 self.assertNotIn("Open the board:", out)
                 self.assertIn(f"Kanvas board: {board}", out)
@@ -3582,7 +3586,7 @@ class ServeWithoutBoardTests(unittest.TestCase):
         for magic, expected in ((True, f"On your phone (Tailscale): http://box.tail1.ts.net:8765/{name}/  or  http://100.64.0.7:8765/{name}/"),
                                 (False, f"On your phone (Tailscale): http://100.64.0.7:8765/{name}/\n")):
             with self.subTest(magic=magic), \
-                    mock.patch.object(kanvas, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", magic)):
+                    mock.patch.object(tailnet, "tailscale_self", return_value=("100.64.0.7", "box.tail1.ts.net", magic)):
                 code, out, err = self.serve("n", "--tailscale", start=self.real_server)
                 self.assertEqual(code, 0, err)
                 self.assertIn(expected, out)
@@ -3596,11 +3600,11 @@ class ServeWithoutBoardTests(unittest.TestCase):
     def real_server(self, path, host, port, remember=None):
         """A BoardServer that does not listen, whose phone listener is a stand-in."""
         with mock.patch.object(socketserver.TCPServer, "server_bind"), mock.patch.object(socketserver.TCPServer, "server_activate"):
-            server = kanvas.BoardServer((host, port), path, quiet=True)
+            server = board_server.BoardServer((host, port), path, quiet=True)
         server.server_address = ("127.0.0.1", 8765)
         server.phone_wanted = False
         server.serve_forever = lambda: None
-        self.made_patch = mock.patch.object(kanvas, "BoardServer")
+        self.made_patch = mock.patch.object(board_server, "BoardServer")
         self.made = self.made_patch.start()
         self.addCleanup(mock.patch.stopall)
         return server
@@ -3611,11 +3615,11 @@ class ServeWithoutBoardTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.ask.assert_not_called()
         self.assertIsNone(self.start.call_args[0][0])
-        self.assertEqual(self.start.call_args[1]["remember"], kanvas.state_file())
+        self.assertEqual(self.start.call_args[1]["remember"], user_state.state_file())
         self.assertIn("Open http://127.0.0.1:8765/  (Ctrl+C to stop)", out)
-        with mock.patch.object(kanvas, "find_running", return_value=("http://127.0.0.1:8765/", kanvas.VERSION)), \
+        with mock.patch.object(running_server, "find_running", return_value=("http://127.0.0.1:8765/", release.VERSION)), \
                 mock.patch.object(sys, "stdout", io.StringIO()) as stdout:
-            self.assertEqual(kanvas.main(["serve", "--saved", "--no-open"]), 0)
+            self.assertEqual(cli.main(["serve", "--saved", "--no-open"]), 0)
         self.assertEqual(stdout.getvalue(), "Kanvas already runs at http://127.0.0.1:8765/\n")
 
     def test_tailscale_and_host_do_not_mix(self):
@@ -3632,7 +3636,7 @@ class TailscaleTests(unittest.TestCase):
         out = mock.Mock(stdout=json.dumps(info).encode("utf-8") if isinstance(info, dict) else info)
         with mock.patch("shutil.which", return_value=which), mock.patch("os.path.isfile", return_value=False), \
                 mock.patch("subprocess.run", return_value=out) as run:
-            result = kanvas.tailscale_self()
+            result = tailnet.tailscale_self()
         self.assertEqual(run.call_args[0][0], [which, "status", "--json"])
         return result
 
@@ -3642,17 +3646,17 @@ class TailscaleTests(unittest.TestCase):
         self.assertEqual(self.status(info), ("100.64.0.7", "box.tail1.ts.net", True))
         info["CurrentTailnet"]["MagicDNSEnabled"] = False
         self.assertEqual(self.status(info), ("100.64.0.7", "box.tail1.ts.net", False))
-        self.assertEqual(kanvas.tailscale_names("100.64.0.7", "box.tail1.ts.net"), {"100.64.0.7", "box.tail1.ts.net", "box"})
+        self.assertEqual(tailnet.tailscale_names("100.64.0.7", "box.tail1.ts.net"), {"100.64.0.7", "box.tail1.ts.net", "box"})
 
     def test_says_what_is_missing(self):
         with mock.patch("shutil.which", return_value=None), mock.patch("os.path.isfile", return_value=False):
-            with self.assertRaisesRegex(kanvas.KanvasError, "Tailscale is not installed"):
-                kanvas.tailscale_self()
-        with self.assertRaisesRegex(kanvas.KanvasError, r"not connected \(Stopped\)"):
+            with self.assertRaisesRegex(errors.KanvasError, "Tailscale is not installed"):
+                tailnet.tailscale_self()
+        with self.assertRaisesRegex(errors.KanvasError, r"not connected \(Stopped\)"):
             self.status({"BackendState": "Stopped", "Self": {}})
-        with self.assertRaisesRegex(kanvas.KanvasError, "did not say"):
+        with self.assertRaisesRegex(errors.KanvasError, "did not say"):
             self.status(b"failed to connect to local tailscaled")
-        with self.assertRaisesRegex(kanvas.KanvasError, "no IPv4 address"):
+        with self.assertRaisesRegex(errors.KanvasError, "no IPv4 address"):
             self.status({"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a:115c:a1e0::7"]}})
 
 

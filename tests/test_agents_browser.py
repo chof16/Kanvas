@@ -11,7 +11,7 @@ import urllib.request
 import test_activity
 import test_browser
 from test_activity import AGENT, SUBAGENT, row
-from test_kanvas import kanvas, task, write_board
+from test_kanvas import task, write_board
 
 LABELS = {"Blocked", "Waiting for you", "Working", "Done", "Idle", "Unknown"}
 VIEW = "document.querySelector('#agents').innerText"
