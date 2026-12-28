@@ -74,8 +74,8 @@ def files_compared_by_path(source):
 
 
 def package_modules(packages=PACKAGES):
-    return sorted(f"{package}/{os.path.basename(path)}"
-                  for package in packages for path in glob.glob(os.path.join(ROOT, package, "*.py")))
+    return sorted(os.path.relpath(path, ROOT).replace(os.sep, "/") for package in packages
+                  for path in glob.glob(os.path.join(ROOT, package, "**", "*.py"), recursive=True))
 
 
 def dispatcher_files():

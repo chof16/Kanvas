@@ -49,9 +49,9 @@ def points_to_skill(folder):
 
 
 def program_files(skill_md):
-    modules = sorted(name for name in os.listdir(installation.PACKAGE) if name.endswith(".py"))
-    package = [(os.path.join(installation.PACKAGE, name), os.path.join(installation.PACKAGE_NAME, name))
-               for name in modules]
+    modules = sorted(os.path.join(folder, name) for folder, _, names in os.walk(installation.PACKAGE)
+                     for name in names if name.endswith(".py"))
+    package = [(path, os.path.relpath(path, installation.HERE)) for path in modules]
     return package + [(installation.HTML_FILE, "kanvas.html"), (installation.SCRIPT, "kanvas.py"), (skill_md, "SKILL.md")]
 
 
@@ -83,6 +83,7 @@ def init_project(target, reason=None, next_steps=True):
         os.makedirs(os.path.join(skill_dir, installation.PACKAGE_NAME), exist_ok=True)
         for src, name in program_files(skill_md):
             dst = os.path.join(skill_dir, name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             if not (os.path.exists(dst) and os.path.samefile(src, dst)):
                 shutil.copyfile(src, dst)
         report.append(f"installed .agents/skills/kanvas/ (kanvas.py, {installation.PACKAGE_NAME}/, "

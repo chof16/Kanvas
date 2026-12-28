@@ -196,7 +196,9 @@ class CopyHintTests(TempFolder):
 
 class InitTests(TempFolder):
     def program_files(self):
-        return sorted(package_modules(("kanvas_board",)) + ["kanvas_board", "kanvas.py", "kanvas.html", "SKILL.md"])
+        modules = package_modules(("kanvas_board",))
+        folders = {os.path.dirname(name) for name in modules}
+        return sorted(modules + sorted(folders) + ["kanvas.py", "kanvas.html", "SKILL.md"])
 
     def serve_once(self, script, cwd):
         log = os.path.join(self.dir, "serve.log")
