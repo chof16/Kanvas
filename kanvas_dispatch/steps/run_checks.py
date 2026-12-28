@@ -4,8 +4,11 @@ import time
 
 from kanvas_board import text_files
 from kanvas_board.board import board_model
-from kanvas_dispatch.steps import launching
+from kanvas_dispatch.steps import handovers, launching
 from kanvas_dispatch.flow_errors import FlowError
+
+
+END_STATES = {"ok": "succeeded", handovers.HANDOVER: handovers.HANDED_OVER}
 
 
 class RunChecks:
@@ -15,7 +18,7 @@ class RunChecks:
             return None
         try:
             data = json.loads(text_files.read_text_file(path))
-            if data["status"] not in ("ok", "fail", "ask"):
+            if data["status"] not in ("ok", "fail", "ask", handovers.HANDOVER):
                 raise ValueError("unknown status")
             checks = data.get("checks")
             summary, reading = (str(data.get(key) or "").replace("\r\n", "\n").strip()
@@ -146,4 +149,4 @@ class RunChecks:
             if reading:
                 self.save_reading(run, reading)
             status, summary = self.apply_result(run, status, summary, checks or {}, reading, reported)
-            self.end_run(run, "succeeded" if status == "ok" else "failed", summary)
+            self.end_run(run, END_STATES.get(status, "failed"), summary)

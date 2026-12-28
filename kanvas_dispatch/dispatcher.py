@@ -8,7 +8,7 @@ import time
 from kanvas_board.board import board_files, board_model
 from kanvas_dispatch import flow_settings, run_store
 from kanvas_dispatch.steps import (
-    board_following, launch_requests, launching, merged_cleanup, orchestration, outcomes, planning,
+    board_following, handovers, launch_requests, launching, merged_cleanup, orchestration, outcomes, planning,
     pull_request_steps, role_display, run_checks, skills, stages, summaries,
 )
 from kanvas_dispatch.adapters import agent_runners
@@ -29,7 +29,7 @@ def send_back(board, ref, reason, by=flow_settings.NAME):
 class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.RoleDisplay,
                  board_following.BoardFollowing, stages.Stages, planning.Planning, launching.Launching,
                  launch_requests.LaunchRequests, orchestration.Orchestration, run_checks.RunChecks, outcomes.Outcomes,
-                 pull_request_steps.PullRequestSteps, merged_cleanup.MergedCleanup):
+                 handovers.Handovers, pull_request_steps.PullRequestSteps, merged_cleanup.MergedCleanup):
     def __init__(self, config, board, repo, state_dir, workspaces, runners, clock=time.time, out=print,
                  config_path=None, library=None, host=None):
         self.board_path, self.repo, self.state_dir = board, repo, state_dir

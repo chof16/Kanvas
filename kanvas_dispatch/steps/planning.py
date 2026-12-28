@@ -4,6 +4,7 @@ import os
 from kanvas_board.board import board_model
 from kanvas_dispatch import flow_settings
 from kanvas_dispatch.adapters import git_commands
+from kanvas_dispatch.steps import handovers
 from kanvas_dispatch.flow_errors import FlowError
 
 
@@ -17,12 +18,20 @@ class Planning:
             return None
         asked = sum(1 for n in task.get("notes") or []
                     if n.get("by") == "human" and str(n.get("text", "")).startswith(board_model.CHANGES))
-        return f"{task['id']}:planner:{task.get('at') or ''}:{asked}"
+        first = f"{task['id']}:planner:{task.get('at') or ''}:{asked}"
+        handed = self.planner_handovers(first)
+        return f"{first}:after{handed}" if handed else first
+
+    def planner_handovers(self, first):
+        return self.store.row("SELECT COUNT(*) AS n FROM runs WHERE state = ? AND (key = ? OR instr(key, ?) = 1)",
+                              handovers.HANDED_OVER, first, f"{first}:after")["n"]
 
     def planner_wanted(self, task_id):
         task = self.board_task(task_id)
         key = task and self.planner_key(task)
-        if not key or self.store.row("SELECT 1 FROM runs WHERE key = ?", key):
+        if not key or key.endswith(f":after{handovers.MOST_HANDOVERS}"):
+            return None
+        if self.store.row("SELECT 1 FROM runs WHERE key = ?", key):
             return None
         scratch = self.scratch(key)
         return None if scratch and scratch["problem"] else key

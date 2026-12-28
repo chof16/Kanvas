@@ -200,6 +200,8 @@ class Orchestration:
     def waiting_line(self, task_id, role):
         row = self.store.task(task_id)
         line = f"{task_id} waits for the {role}: {self.board_task(task_id)['title']}"
+        if self.last_handover(task_id, role):
+            line += f". The last {role} filled its context and left a handover, which the next one gets"
         if row and row["feedback"]:
             line += f". To fix first: {' '.join(row['feedback'].split())[:NOTE_LIMIT]}"
         return line

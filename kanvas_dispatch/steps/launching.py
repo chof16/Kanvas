@@ -96,6 +96,7 @@ class Launching:
             lines += ["", "Latest notes on the board:", ""] + notes
         if role in ("coder", "simplifier") and row and row["feedback"]:
             lines += ["", "Fix this first:", "", row["feedback"][:4000]]
+        lines += self.handover_lines(task_id, role)
         if instructions and name != "reviewer":
             lines += ["", "## From the Orchestrator", "", instructions[:4000]]
         lines += self.reading_lines(settings["reader"], settings["agent"])
@@ -121,12 +122,15 @@ class Launching:
         else:
             lines.append('    {"status": "ok", "summary": "...", "reading": "..."}')
         needed = "Required" if role in SUMMARY_REQUIRED else "Optional"
-        lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).',
+        lines += ['status is "ok", "fail", "ask" (the summary is then your question for the human), or "handover".',
+                  'Use "handover" when your context is almost full and work is left. The summary is then for the agent '
+                  "that replaces you in this folder: what is done, what is left, the decisions and why, the files that "
+                  "matter, and what failed. It does not count as a failed attempt.",
                   f'reading is the Markdown summary of the files you read, naming each file. {needed}.',
                   "", "## Reporting", "",
                   "- Write the result file first. It decides what happens to the task.",
                   "- Then send your one worker_done exactly as your Orca preamble says: outcome succeeded when you "
-                  "finished, failed when you could not. Do not end your turn without it.",
+                  "finished or handed over, failed when you could not. Do not end your turn without it.",
                   "- When you cannot go on without an answer, ask your coordinator with `orca orchestration ask`. It "
                   "is the Orchestrator, which answers or takes the question to the human.", ""]
         return "\n".join(lines)

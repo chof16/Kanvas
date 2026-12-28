@@ -1,6 +1,7 @@
 from kanvas_board.board import board_model
 from kanvas_dispatch import checklists, flow_settings
 from kanvas_dispatch.adapters import git_commands
+from kanvas_dispatch.steps import handovers
 from kanvas_dispatch.flow_errors import FlowError
 
 
@@ -11,6 +12,12 @@ class Outcomes:
         task = self.board_task(task_id)
         if not task or str(task.get("at") or "") != run["born"]:
             return "fail", "The task left the board."
+        if status == handovers.HANDOVER:
+            if summary:
+                return self.hand_over(run, summary)
+            status, summary = "fail", f"The {role} handed over without saying what is done and what is left."
+            if role == "planner":
+                self.note_once(task_id, f"{summary} Ask for changes on the proposal to try again.")
         if role == "planner":
             if status == "ask":
                 self.ask_human(task_id, summary or "The planner has a question.")
