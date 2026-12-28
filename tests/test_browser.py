@@ -22,7 +22,8 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from kanvas_board import board_files, board_model, running_server  # noqa: E402
+from kanvas_board.server import running_server  # noqa: E402
+from kanvas_board.board import board_files, board_model  # noqa: E402
 
 SCRIPT = os.path.join(ROOT, "kanvas.py")
 CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")

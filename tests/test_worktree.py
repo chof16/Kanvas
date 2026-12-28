@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from test_kanvas import TempBoard, write_board
-from kanvas_board import board_files, board_model
+from kanvas_board.board import board_files, board_model
 
 GIT = shutil.which("git")
 

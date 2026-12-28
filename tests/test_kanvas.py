@@ -23,11 +23,12 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from kanvas_board import (  # noqa: E402
-    board_files, board_model, board_server, cli, command_helpers, errors, image_files, installation, login_service,
-    project_setup, qr_codes, read_commands, release, request_handler, running_server, tailnet, text_files,
-    user_state, write_commands,
+from kanvas_board import cli, errors, installation, release, text_files, user_state  # noqa: E402
+from kanvas_board.server import (  # noqa: E402
+    board_server, login_service, qr_codes, request_handler, running_server, tailnet,
 )
+from kanvas_board.commands import command_helpers, project_setup, read_commands, write_commands  # noqa: E402
+from kanvas_board.board import board_files, board_model, image_files  # noqa: E402
 
 # The CLI processes the tests start inherit the environment; they must never reach a real board.
 os.environ.pop("KANVAS_BOARD", None)
@@ -37,6 +38,8 @@ os.environ["KANVAS_STATE_DIR"] = STATE_DIR
 atexit.register(shutil.rmtree, STATE_DIR, True)
 
 SCRIPT = os.path.join(ROOT, "kanvas.py")
+FORK_UVX = "uvx --from git+https://github.com/chof16/Kanvas kanvas"
+FORK_INSTALL = "uv tool install --force git+https://github.com/chof16/Kanvas"
 
 
 def write_board(path, board):
@@ -2017,7 +2020,7 @@ class InstalledCommandTests(TempBoard):
     """Messages name the command the way it was typed, and the installed command checks the project's agent copy."""
 
     def running(self, installed=False, on_path=False, argv0="kanvas.py"):
-        """Installed with or without `kanvas` on PATH (`uvx kanvas-board`), or run as a script from `argv0`."""
+        """Installed with or without `kanvas` on PATH (through `uvx`), or run as a script from `argv0`."""
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(installation, "INSTALLED", installed))
         stack.enter_context(mock.patch("shutil.which", return_value="/usr/local/bin/kanvas" if on_path else None))
@@ -2047,8 +2050,8 @@ class InstalledCommandTests(TempBoard):
             self.assertEqual(installation.command_line(), "kanvas")
             self.assertEqual(installation.project_command("serve"), "kanvas serve")
         with self.running(installed=True):
-            self.assertEqual(installation.command_line("init"), "uvx kanvas-board init")
-            self.assertEqual(installation.command_line(), "uvx kanvas-board")
+            self.assertEqual(installation.command_line("init"), f"{FORK_UVX} init")
+            self.assertEqual(installation.command_line(), FORK_UVX)
             self.assertEqual(installation.project_command("serve"), "python .agents/skills/kanvas/kanvas.py serve")
         with self.running(on_path=True, argv0=".agents/skills/kanvas/kanvas.py"):
             self.assertEqual(installation.command_line("status"), "python .agents/skills/kanvas/kanvas.py status")
@@ -2060,7 +2063,7 @@ class InstalledCommandTests(TempBoard):
     def test_the_kanvas_of_a_uvx_run_does_not_count(self):
         """uvx puts its temporary environment on PATH and sets UV; that `kanvas` is gone afterwards."""
         temporary = os.path.join(sys.prefix, "Scripts" if os.name == "nt" else "bin", "kanvas")
-        for found, uv, expected in ((temporary, "/usr/bin/uv", "uvx kanvas-board init"),
+        for found, uv, expected in ((temporary, "/usr/bin/uv", f"{FORK_UVX} init"),
                                     (temporary, None, "kanvas init"),
                                     ("/usr/local/bin/kanvas", "/usr/bin/uv", "kanvas init")):
             with self.subTest(found=found, uv=uv), mock.patch.object(installation, "INSTALLED", True), \
@@ -2097,7 +2100,7 @@ class InstalledCommandTests(TempBoard):
                 with self.assertRaisesRegex(errors.KanvasError, "Create one with `kanvas init`, or pass --board PATH"):
                     command_helpers.board_path(nowhere)
             with self.running(installed=True):
-                with self.assertRaisesRegex(errors.KanvasError, "`uvx kanvas-board init`"):
+                with self.assertRaisesRegex(errors.KanvasError, re.escape(f"`{FORK_UVX} init`")):
                     command_helpers.board_path(nowhere)
             with self.running(argv0="kanvas.py"):
                 with self.assertRaisesRegex(errors.KanvasError, "`python kanvas.py init`"):
@@ -2108,22 +2111,24 @@ class InstalledCommandTests(TempBoard):
         with self.running(installed=True, on_path=True):
             with self.assertRaisesRegex(errors.KanvasError, 'e.g. `kanvas finish DV-02 -m "Added X; tests pass"`'):
                 write_commands.cmd_finish(args)
-            with self.assertRaisesRegex(errors.KanvasError, "upgrade with `uv tool upgrade kanvas-board`"):
+            with self.assertRaisesRegex(errors.KanvasError, re.escape(f"upgrade with `{FORK_INSTALL}`")):
                 board_files.parse_board('{"kanvas": 99}')
         with self.running(argv0="kanvas.py"):
             with self.assertRaisesRegex(errors.KanvasError, "`python kanvas.py finish DV-02 -m"):
                 write_commands.cmd_finish(args)
+            with self.assertRaisesRegex(errors.KanvasError, "upgrade kanvas.py$"):
+                board_files.parse_board('{"kanvas": 99}')
 
     def test_older_agent_copy(self):
         self.assertEqual(self.hint("0.4.0", installed=True, on_path=True),
                          "This project's agent copy is 0.4.0; run `kanvas init` to update it to 0.5.0.")
         self.assertEqual(self.hint("0.9.0", "0.10.0", installed=True),
-                         "This project's agent copy is 0.9.0; run `uvx kanvas-board init` to update it to 0.10.0.")
+                         f"This project's agent copy is 0.9.0; run `{FORK_UVX} init` to update it to 0.10.0.")
 
     def test_newer_agent_copy(self):
         self.assertEqual(self.hint("0.5.0", "0.4.0", installed=True, on_path=True),
                          "This project's agent copy is 0.5.0, newer than your kanvas 0.4.0; "
-                         "update it with `uv tool upgrade kanvas-board`.")
+                         f"update it with `{FORK_INSTALL}`.")
 
     def test_test_versions_come_before_their_release(self):
         order = ["0.4.0a1", "0.4.0b2", "0.4.0rc1", "0.4.0rc2", "0.4", "0.4.1", "0.10.0rc1", "0.10.0"]
@@ -3392,7 +3397,7 @@ class ServiceTests(unittest.TestCase):
     def test_a_kanvas_run_by_uvx_is_not_installed_as_a_service(self):
         with mock.patch.object(installation, "INSTALLED", True), \
                 mock.patch.object(sys, "prefix", os.path.join(os.sep, "c", "uv", "archive-v0", "x")):
-            with self.assertRaisesRegex(errors.KanvasError, "uv tool install kanvas-board"):
+            with self.assertRaisesRegex(errors.KanvasError, re.escape(FORK_INSTALL)):
                 login_service.service_command()
 
     @unittest.skipIf(os.name == "nt" or sys.platform == "darwin", "the systemd service")

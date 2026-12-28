@@ -4,7 +4,7 @@
   "base_branch": "origin/main",
   "share_summaries": false,
   "skills_folder": "~/.agents/skills",
-  "test_command": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
+  "test_command": ["{python}", "run_tests.py"],
   "roles": {
     "planner": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high", "reader": "claude-haiku-5-5"},
     "coder": {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high", "reader": "claude-haiku-5-5"},

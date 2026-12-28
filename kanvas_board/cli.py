@@ -2,8 +2,10 @@ import argparse
 import os
 import sys
 
-from kanvas_board import (board_files, canvas_import, installation, login_service, open_command,
-    project_setup, read_commands, release, running_server, serve_command, snapshot_export, write_commands)
+from kanvas_board import installation, release
+from kanvas_board.server import login_service, open_command, running_server, serve_command
+from kanvas_board.commands import canvas_import, project_setup, read_commands, snapshot_export, write_commands
+from kanvas_board.board import board_files
 from kanvas_board.errors import KanvasError
 
 

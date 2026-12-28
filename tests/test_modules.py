@@ -25,7 +25,7 @@ PLATFORMS = (("posix", "linux"), ("posix", "darwin"), ("nt", "win32"))
 SERVICE_PROBE = """
 import json, os, shutil, sys
 sys.path.insert(0, sys.argv[1])
-from kanvas_board import login_service
+from kanvas_board.server import login_service
 shutil.which = lambda name: sys.argv[4] or None
 os.name, sys.platform = sys.argv[2], sys.argv[3]
 print(json.dumps(login_service.service_command()))
@@ -196,7 +196,9 @@ class CopyHintTests(TempFolder):
 
 class InitTests(TempFolder):
     def program_files(self):
-        return sorted(package_modules(("kanvas_board",)) + ["kanvas_board", "kanvas.py", "kanvas.html", "SKILL.md"])
+        modules = package_modules(("kanvas_board",))
+        folders = {os.path.dirname(name) for name in modules}
+        return sorted(modules + sorted(folders) + ["kanvas.py", "kanvas.html", "SKILL.md"])
 
     def serve_once(self, script, cwd):
         log = os.path.join(self.dir, "serve.log")

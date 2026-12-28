@@ -12,7 +12,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from kanvas_board import board_server, engram_proxy, running_server  # noqa: E402
+from kanvas_board.server import board_server, engram_proxy, running_server  # noqa: E402
 from fake_engram import FakeEngram, memory  # noqa: E402
 
 MINE = memory(1, "Pull requests (TR-02)", "TR-02 opens them")

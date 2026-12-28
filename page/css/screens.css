@@ -1,0 +1,163 @@
+/* Down to 1430px the state names fit once the view, Display and New task buttons drop theirs, unless the YOLO chip takes that room. */
+@media (max-width: 1535px) and (min-width: 1430px) {
+  header.top:not(:has(> #yolo-chip:not([hidden]))) .schip .lbl { display: inline; }
+  header.top:not(:has(> #yolo-chip:not([hidden]))) :is(.seg, #display, #new-task) .lbl { display: none; }
+  header.top:not(:has(> #yolo-chip:not([hidden]))) #new-task { padding: 0 7px; }
+}
+@media (max-width: 1440px) {
+  .seg .lbl { display: none; }
+}
+@media (max-width: 1350px) {
+  #display .lbl { display: none; }
+}
+@media (max-width: 1250px) {
+  .yolo-chip .lbl, #download .lbl { display: none; }
+}
+@media (min-width: 1151px) and (max-width: 1999px) {
+  header.top:has(#view-agents:not([hidden])) .seg .lbl { display: none; }
+  header.top:has(#view-agents:not([hidden])) .seg > button { padding: 0 4px; }
+}
+@media (min-width: 1151px) and (max-width: 1680px) {
+  header.top:has(#view-agents:not([hidden])) .search input { width: 130px; padding-right: 8px; }
+  header.top:has(#view-agents:not([hidden])) .search kbd { display: none; }
+}
+@media (min-width: 1151px) and (max-width: 1680px) and (pointer: coarse) {
+  header.top:has(#view-agents:not([hidden])) #display .icon:last-child { display: none; }
+  header.top:has(#view-agents:not([hidden])) .search input { width: 112px; }
+}
+@media (max-width: 1200px) {
+  #new-task .lbl { display: none; }
+  #new-task { padding: 0 7px; }
+}
+@media (max-width: 1150px) {
+  header.top { flex-wrap: wrap; row-gap: 6px; }
+  header.top > #help, .search kbd { display: none; }
+  .search input { width: 130px; padding-right: 8px; }
+}
+/* Two header rows: the board and the main buttons, then the filters across the whole width. */
+@media (max-width: 1150px), (pointer: coarse) and (max-device-width: 480px), (pointer: coarse) and (max-device-height: 480px) {
+  header.top { row-gap: 0; }
+  header.top > .tools { display: contents; }
+  .brand { order: 1; flex: 1 1 0; min-width: 0; }
+  .board-title { max-width: 100%; }
+  .seg { order: 2; }
+  #display, #inbox { order: 3; }
+  #new-task { order: 4; }
+  header.top > .spacer { order: 5; flex: 0 0 100%; height: 6px; }
+  #chips { order: 6; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #group-filter, #hide-done, #yolo-chip { order: 7; }
+  .search { order: 8; flex: 1 1 120px; min-width: 120px; }
+  .search input { width: 100%; }
+  #undo { order: 9; }
+  #redo { order: 10; }
+}
+/* The filters' own row has room for the state names again, except on a phone held sideways. */
+@media (min-width: 900px) and (max-width: 1150px) and (min-height: 481px) {
+  .schip .lbl { display: inline; }
+}
+@media (max-width: 900px) {
+  #panel { position: absolute; inset: 0 auto 0 0; width: min(430px, 100%); box-shadow: var(--shadow-lg); }
+}
+
+/* Touch: fingers need targets of 40px, and Safari zooms into text fields under 16px. */
+@media (max-width: 640px), (pointer: coarse) {
+  input, select, textarea, .title-input, .note-edit textarea, .dlg .field :is(input, select, textarea), .dlg .pick-box input { font-size: 16px; }
+  header.top :is(button, .search input), header.top > .tools > button, header.top > #help, #group-filter, #hide-done, #inbox, .board-title, .title-input { height: 40px; }
+  .search kbd { display: none; }
+  .search input { padding-right: 8px; }
+  header.top .icon-btn, #hide-done, #inbox, #new-task, #display { min-width: 40px; justify-content: center; }
+  header.top .track { padding: 0; }
+  header.top .track > button { height: 40px; min-width: 40px; justify-content: center; }
+  button.chg-file, :is(.p-head, .now-actions, .now-yolo, .now-hint, .row-end, .section-head, .dlg-actions, .col-head, .pick-bar, .multi-bar, .welcome-card, .banner, .group-row, .group-new) button, button.add-line, .dlg button.pick-graph, .dlg .field :is(input, select) { min-height: 40px; }
+  .col-head { height: 52px; }
+  .p-head .icon-btn, .p-back, .group-row .btns button { min-width: 40px; justify-content: center; }
+  .p-head > :is(.badge, .gpick) { min-height: 40px; }
+  .zoombar button { height: 40px; min-width: 40px; }
+  .ctx-menu :is(button, a.item), .pick-opt, .dep, .dlg .check { min-height: 40px; }
+  .dep { padding-block: 0; }
+  .ctx-menu.dpop .track > button { height: 38px; }
+  .dep button { align-self: stretch; min-width: 40px; margin-right: -6px; justify-content: center; }
+  .note-btn { padding: 13px; margin: -10px; }
+  .pick-chip button { min-width: 32px; min-height: 32px; justify-content: center; }
+  .toast button.link { min-height: 40px; }
+  /* A checkbox's hit area is 40px wide and as tall as its row. Rows touch and blocks are at least 8px apart,
+     so reaching 4px past the ends of a list still lets a tap tick the nearest box. */
+  .md li.task:has(> .tick) { position: relative; }
+  .md .tick { -webkit-tap-highlight-color: transparent; }
+  .md .tick::before { content: ""; position: absolute; left: -16px; width: 40px; top: -4px; bottom: -4px; }
+  .md li.task + li.task .tick::before { top: 0; }
+  .md li.task:has(+ li.task) .tick::before { bottom: 0; }
+  /* A list inside an item lies over that item's hit area. */
+  .md li.task > ul, .md li.task > ol { position: relative; }
+}
+@media (hover: none) {
+  .dep button, .note-btn { opacity: 1; }
+  /* Without a mouse, new dependencies go through "Add dependency…" in the card menu. */
+  .handle { display: none; }
+}
+@media (pointer: coarse) {
+  /* Android paints its tap highlight over an arrow's whole bounding box. */
+  #viewport { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  /* Holding a card lifts it, where the phone would select its text or offer to share it. */
+  .kcard { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  #edge-hits path { stroke-width: 24px; vector-effect: non-scaling-stroke; }
+}
+
+/* Phones: a two-row header, the task panel over the whole screen, columns one screen wide.
+   A phone in landscape is told by its screen, since an open keyboard also makes a tablet's page short. */
+@media (max-width: 640px), (pointer: coarse) and (max-device-width: 480px), (pointer: coarse) and (max-device-height: 480px) {
+  header.top { gap: 0 4px; padding: 6px 8px; }
+  /* The dot and its glow always show; only a status message shrinks. */
+  .brand > #sync { flex: 0 6 auto; min-width: 22px; overflow: hidden; padding: 0 5px; }
+  .sync .dot { flex: none; }
+  .sync .label { overflow: hidden; text-overflow: ellipsis; }
+  .meter { display: none; }
+  .title-input { width: 100%; }
+  #display { padding: 0; }
+  #display .icon:last-child { display: none; }
+  #new-task { padding: 0; }
+  /* One row: the board's name keeps most of it. State counts, groups, finished tasks and search fold into
+     the Filter menu, the view switch moves into Display, and undo and redo show only when they have something to do. */
+  .logo, .seg, #undo:disabled, #redo:disabled, header.top > .spacer, #chips, #group-filter, #hide-done, .search { display: none; }
+  #filter { display: inline-flex; order: 2; }
+  #yolo-chip { order: 2; }
+  #undo, #redo { order: 4; }
+  #inbox { padding: 0 4px; gap: 2px; }
+  .d-label kbd { display: none; }
+
+  #panel { position: fixed; inset: 0; width: auto; z-index: 15; border: 0; box-shadow: none; }
+  body.picking #panel { display: none; }
+  .p-head { gap: 4px; padding: 6px 8px; }
+  .p-head .p-back { display: inline-flex; margin-right: 2px; }
+  .p-head .p-close { display: none; }
+  .p-body { padding: 14px 14px 28px; }
+
+  #kanban { position: relative; inset: auto; flex: 1; min-height: 0; gap: 10px; padding: 8px 10px 10px; scroll-snap-type: x mandatory; scroll-padding: 10px; }
+  .col { flex: 0 0 min(340px, calc(100vw - 44px)); max-width: none; scroll-snap-align: start; }
+  /* One column fills the screen, so a row above them gives every column's state and count and marks the one in view. */
+  #board-view { display: flex; flex-direction: column; }
+  /* A card dragged to a state passes under the row, which keeps showing where it would land. */
+  #col-tabs { display: flex; flex: none; margin: 8px 10px 0; position: relative; z-index: 14; }
+  #col-tabs > button { flex: 1 1 auto; min-width: 0; height: 44px; flex-direction: column; justify-content: center; gap: 1px; padding: 0 2px; font-weight: 500; }
+  #col-tabs .n { display: flex; align-items: center; gap: 5px; }
+  #col-tabs b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+  #col-tabs .lbl { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.2; }
+  #col-tabs > .zero:not(.on) :is(.lbl, b) { color: var(--faint); }
+  #col-tabs > .zero:not(.on) .dot { background: var(--faint); }
+  #col-tabs > .off .icon { color: color-mix(in srgb, var(--c) var(--mark-mix), var(--text)); }
+  #col-tabs > .off .icon svg { width: 13px; height: 13px; }
+  #col-tabs > .off b { color: var(--faint); }
+  #col-tabs > .drop { color: var(--text); background: color-mix(in srgb, var(--accent) 14%, var(--raise)); box-shadow: inset 0 0 0 2px var(--accent); }
+  .zoombar { right: 10px; bottom: 10px; }
+  .zoombar .spread { display: none; }
+
+  dialog.dlg { width: calc(100vw - 16px); max-width: none; max-height: calc(var(--vv-height, 100dvh) - 16px); margin: calc(var(--vv-top, 0px) + 8px) auto auto; }
+  .dlg form { padding: 14px 14px 0; }
+  .dlg-actions { position: sticky; bottom: 0; margin: 0 -14px; padding: 10px 14px; background: var(--surface); border-top: 1px solid var(--border); }
+  .ctx-menu, .ctx-menu.dpop { max-width: calc(100vw - 8px); max-height: calc(var(--vv-height, 100dvh) - 8px); overflow-y: auto; }
+  .pick-bar { top: 8px; left: 8px; right: 8px; translate: none; flex-wrap: wrap; white-space: normal; }
+  .pick-bar .hint { display: none; }
+  .multi-bar { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); max-width: none; flex-wrap: wrap; padding: 6px 6px 6px 12px; }
+  .multi-bar .hint { display: none; }
+  .multi-bar .count { flex: 1; }
+}

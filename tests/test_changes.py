@@ -9,7 +9,9 @@ from urllib.parse import urlencode
 
 import test_kanvas
 from test_kanvas import TempBoard, write_board
-from kanvas_board import board_files, board_server, git_changes, orca_activity
+from kanvas_board.server import board_server
+from kanvas_board.board import board_files
+from kanvas_board.activity import git_changes, orca_activity
 
 request = test_kanvas.ServerTests.request
 
