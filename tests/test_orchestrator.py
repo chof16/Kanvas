@@ -12,7 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from kanvas_board.board import board_files, board_model  # noqa: E402
-from kanvas_dispatch import flow_cli, flow_errors, flow_settings, skills  # noqa: E402
+from kanvas_dispatch import flow_cli, flow_errors, flow_settings  # noqa: E402
+from kanvas_dispatch.steps import skills  # noqa: E402
 from kanvas_dispatch.adapters import agent_runners, orchestrator_host  # noqa: E402
 import test_flow  # noqa: E402
 from test_kanvas import task  # noqa: E402

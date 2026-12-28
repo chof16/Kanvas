@@ -5,7 +5,8 @@ import sys
 import time
 
 from kanvas_board.board import board_files
-from kanvas_dispatch import dispatcher, flow_settings, launch_requests
+from kanvas_dispatch import dispatcher, flow_settings
+from kanvas_dispatch.steps import launch_requests
 from kanvas_dispatch.adapters import agent_runners, git_commands, orchestrator_host, worktrees
 from kanvas_board.errors import KanvasError
 from kanvas_dispatch.flow_errors import FlowError

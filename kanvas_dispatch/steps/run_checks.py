@@ -4,7 +4,7 @@ import time
 
 from kanvas_board import text_files
 from kanvas_board.board import board_model
-from kanvas_dispatch import launching
+from kanvas_dispatch.steps import launching
 from kanvas_dispatch.flow_errors import FlowError
 
 

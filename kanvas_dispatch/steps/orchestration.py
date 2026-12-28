@@ -3,7 +3,8 @@ import os
 import sys
 
 from kanvas_board.board import board_model
-from kanvas_dispatch import flow_settings, stages
+from kanvas_dispatch import flow_settings
+from kanvas_dispatch.steps import stages
 from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError, Refused
 

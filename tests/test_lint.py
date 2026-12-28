@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import build_page  # noqa: E402
-from kanvas_dispatch import stages  # noqa: E402
+from kanvas_dispatch.steps import stages  # noqa: E402
 
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
 COMMENT_FREE_FILES = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
@@ -277,8 +277,8 @@ class LintCheckTests(unittest.TestCase):
             source = f"def start_orchestrator(call):\n    call({planted})\n"
             self.assertEqual(agent_starts(source), [2], planted)
             self.assertEqual(agent_starts(source, "start_orchestrator"), [], planted)
-            self.assertEqual(found_agent_starts(["kanvas_dispatch/launching.py"], lambda name: source),
-                             ["kanvas_dispatch/launching.py:2"], planted)
+            self.assertEqual(found_agent_starts(["kanvas_dispatch/steps/launching.py"], lambda name: source),
+                             ["kanvas_dispatch/steps/launching.py:2"], planted)
         for fine in ('["orchestration", "worker-start", "--agent", a]', '["terminal", "create", "--title", t]',
                      '["worktree", "create", "--repo", r]', '["agent", "list", "--worktree", w]'):
             self.assertEqual(agent_starts(f"call({fine})\n"), [], fine)
