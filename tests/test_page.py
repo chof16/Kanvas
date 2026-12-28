@@ -33,21 +33,20 @@ class BuildPageTests(unittest.TestCase):
         return {path.relative_to(self.repo).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
                 for path in self.repo.rglob("*") if path.is_file()}
 
+    def assert_fails_and_writes_nothing(self, message, *options):
+        before = self.snapshot()
+        code, errors = self.run_build(*options)
+        self.assertNotEqual(code, 0)
+        self.assertIn(message, errors)
+        self.assertEqual(self.snapshot(), before)
+
     def assert_build_stops(self, message):
         self.page.write_bytes(b"the page as it was\n")
-        before = self.snapshot()
         for options in ((), ("--check",)):
-            code, errors = self.run_build(*options)
-            self.assertNotEqual(code, 0)
-            self.assertIn(message, errors)
-            self.assertEqual(self.snapshot(), before)
+            self.assert_fails_and_writes_nothing(message, *options)
 
     def assert_check_fails_at(self, line, source_line):
-        before = self.snapshot()
-        code, errors = self.run_build("--check")
-        self.assertNotEqual(code, 0)
-        self.assertIn(f"first at line {line} ({source_line})", errors)
-        self.assertEqual(self.snapshot(), before)
+        self.assert_fails_and_writes_nothing(f"first at line {line} ({source_line})", "--check")
 
     def test_a_missing_source_stops_the_build(self):
         (self.repo / EDITED_SOURCE).unlink()

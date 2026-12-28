@@ -20,7 +20,8 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve()
 PATTERN = "test*.py"
 SEARCHES_NEIGHBOUR_PORTS = ("test_open.OpenTests", "test_open.StoppedServiceTests")
-PROBLEMS = ("failures", "errors", "skipped", "expected failures", "unexpected successes")
+PROBLEMS = {"failures": "failures", "errors": "errors", "skipped": "skipped",
+            "expected failures": "expectedFailures", "unexpected successes": "unexpectedSuccesses"}
 
 
 def flattened(suite):
@@ -51,8 +52,8 @@ def run_class(folder, filename, name):
     unittest.installHandler()
     suite = unittest.TestSuite(test for test in tests_of(folder, filename) if class_name(test) == name)
     result = unittest.TextTestRunner().run(suite)
-    counts = (result.failures, result.errors, result.skipped, result.expectedFailures, result.unexpectedSuccesses)
-    return {"passed": result.wasSuccessful(), "run": result.testsRun, **dict(zip(PROBLEMS, map(len, counts)))}
+    counts = {problem: len(getattr(result, attribute)) for problem, attribute in PROBLEMS.items()}
+    return {"passed": result.wasSuccessful(), "run": result.testsRun, **counts}
 
 
 def in_child(folder, *request):
@@ -100,11 +101,11 @@ def run_all(folder, jobs):
 
     totals = collections.Counter()
     failed = []
+
     def finished(group, workers):
         with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-            for future in concurrent.futures.as_completed([pool.submit(run_one, item) for item in group]):
-                if future.result() is not None:
-                    yield future.result()
+            futures = [pool.submit(run_one, item) for item in group]
+            yield from filter(None, (future.result() for future in concurrent.futures.as_completed(futures)))
 
     largest_first = sorted(classes, key=lambda item: -item["tests"])
     shared = [item for item in largest_first if item["name"] not in SEARCHES_NEIGHBOUR_PORTS]
