@@ -282,6 +282,8 @@ class OrchestratorTests(OrchestratorCase):
         d = self.flow()
         d.tick()
         self.assertIn("(none yet)", self.host.started[0]["prompt"])
+        with open(os.path.join(self.host.started[0]["cwd"], ".claude", "settings.local.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"promptSuggestionEnabled": False})
         d.orchestrator_ready()
         self.host.open.clear()
         d.tick()

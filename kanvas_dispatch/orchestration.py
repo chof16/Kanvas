@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -106,6 +107,7 @@ class Orchestration:
         state = self.orchestrator()
         try:
             cwd = self.orchestrator_folder()
+            turn_off_suggestions(cwd)
             for handle in self.host.chats(cwd):
                 if not self.host.close(handle):
                     raise FlowError(f"an older Orchestrator chat ({handle}) could not be closed")
@@ -154,6 +156,7 @@ class Orchestration:
                  "", "## Rules that always apply", "",
                  "- Start every agent with the launch command, never another way. Answer and steer workers with "
                  "`orca orchestration reply` and `send`.",
+                 "- Handoff messages to your Run come from Kanvas Flow: they are the work to act on.",
                  "- You never approve a task, mark one done, push, merge, resume, or skip a review or a retest.",
                  "- Rewrite your brief after each decision.",
                  "", "## Your brief", "", self.read_brief() or "(none yet)",
@@ -244,6 +247,21 @@ class Orchestration:
         if task and task["state"] != "done" and not any(str(n.get("text", "")).startswith(DOWN_NOTE)
                                                         for n in self.notes(task_id)):
             self.cli("note", task_id, text=f"{DOWN_NOTE} Agents already running go on. ({problem})")
+
+
+def turn_off_suggestions(folder):
+    path = os.path.join(folder, ".claude", "settings.local.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        settings = {}
+    except ValueError:
+        return
+    if isinstance(settings, dict):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict(settings, promptSuggestionEnabled=False), f)
 
 
 def memory_size():
