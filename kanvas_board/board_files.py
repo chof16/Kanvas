@@ -120,7 +120,7 @@ def _decode_board(text):
 
 def _check_format(board):
     if isinstance(board.get("kanvas"), int) and board["kanvas"] > FORMAT:
-        upgrade = "upgrade with `uv tool upgrade kanvas-board`" if installation.INSTALLED else "upgrade kanvas.py"
+        upgrade = f"upgrade with `{installation.UPDATE_COMMAND}`" if installation.INSTALLED else "upgrade kanvas.py"
         raise KanvasError(f"Board was written by a newer version of Kanvas; {upgrade}")
 
 

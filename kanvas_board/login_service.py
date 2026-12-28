@@ -21,7 +21,7 @@ def service_command():
     """The command a login service runs: this Kanvas, serving the boards open last time."""
     if installation.INSTALLED and f"{os.sep}archive-v" in sys.prefix:
         raise KanvasError("This kanvas runs from uvx's temporary cache, which a service cannot rely on. "
-                          "Install it with `uv tool install kanvas-board`, then run `kanvas service install`.")
+                          f"Install it with `{installation.UPDATE_COMMAND}`, then run `kanvas service install`.")
     args = ["serve", "--saved", "--no-open"]
     if os.name == "nt":
         windowless = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")

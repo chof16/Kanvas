@@ -6,6 +6,8 @@ import sys
 from kanvas_board import release, text_files
 
 
+SOURCE = "git+https://github.com/chof16/Kanvas"
+UPDATE_COMMAND = f"uv tool install --force {SOURCE}"
 PACKAGE_NAME = "kanvas_board"
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 HERE = os.path.dirname(PACKAGE)
@@ -32,7 +34,7 @@ def kanvas_on_path():
 def command_line(rest=""):
     """The command to type to run Kanvas the way it was started, followed by `rest`."""
     if INSTALLED:
-        head = "kanvas" if kanvas_on_path() else "uvx kanvas-board"
+        head = "kanvas" if kanvas_on_path() else f"uvx --from {SOURCE} kanvas"
     else:
         script = sys.argv[0] or "kanvas.py"
         head = f'python "{script}"' if " " in script else f"python {script}"
@@ -78,4 +80,4 @@ def agent_copy_hint(board_path):
     if theirs < ours:
         return f"This project's agent copy is {found}; run `{command_line('init')}` to update it to {release.VERSION}."
     return (f"This project's agent copy is {found}, newer than your kanvas {release.VERSION}; "
-            "update it with `uv tool upgrade kanvas-board`.")
+            f"update it with `{UPDATE_COMMAND}`.")
