@@ -253,6 +253,26 @@ class InitTests(TempFolder):
         self.assertEqual(self.files(self.copy_of(second, "")), self.program_files())
         self.succeed(self.copy_of(second), "status", cwd=second)
 
+    def link(self, target, name):
+        try:
+            os.symlink(target, name, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this system does not allow symbolic links")
+
+    def test_the_projects_copy_can_set_up_its_project_through_a_link(self):
+        real, through = self.project("real"), os.path.join(self.dir, "link")
+        self.link(real, through)
+        self.succeed(SCRIPT, "init", real, cwd=self.dir)
+        for copy, target in ((through, through), (through, real), (real, through)):
+            with self.subTest(copy=os.path.basename(copy), target=os.path.basename(target)):
+                self.assertIn("kept      kanvas.json", self.succeed(self.copy_of(copy), "init", target, cwd=self.dir))
+
+    def test_the_projects_copy_can_set_up_a_project_whose_agents_folder_is_a_link(self):
+        project, shared = self.project("project"), self.project("shared")
+        self.link(shared, os.path.join(project, ".agents"))
+        self.succeed(SCRIPT, "init", project, cwd=self.dir)
+        self.assertIn("kept      kanvas.json", self.succeed(self.copy_of(project), "init", cwd=project))
+
     def test_a_refused_write_is_reported_and_the_old_copy_still_runs(self):
         for blocked, make in (("kanvas_board", lambda path: write(path, "")), ("kanvas.html", os.makedirs)):
             with self.subTest(blocked=blocked):

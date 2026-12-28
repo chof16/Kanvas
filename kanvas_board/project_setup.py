@@ -83,7 +83,7 @@ def init_project(target, reason=None, next_steps=True):
         os.makedirs(os.path.join(skill_dir, installation.PACKAGE_NAME), exist_ok=True)
         for src, name in program_files(skill_md):
             dst = os.path.join(skill_dir, name)
-            if os.path.abspath(src) != os.path.abspath(dst):
+            if not (os.path.exists(dst) and os.path.samefile(src, dst)):
                 shutil.copyfile(src, dst)
         report.append(f"installed .agents/skills/kanvas/ (kanvas.py, {installation.PACKAGE_NAME}/, "
                       "kanvas.html, SKILL.md)")

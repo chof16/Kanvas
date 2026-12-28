@@ -50,6 +50,16 @@ def inline_ranges(source):
     return [number for number, line in enumerate(source.splitlines(), 1) if INLINE_RANGE.search(line)]
 
 
+def is_abspath_call(node):
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "abspath"
+
+
+def files_compared_by_path(source):
+    return [node.lineno for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+            and is_abspath_call(node.left) and is_abspath_call(node.comparators[0])]
+
+
 def package_modules(packages=PACKAGES):
     return sorted(f"{package}/{os.path.basename(path)}"
                   for package in packages for path in glob.glob(os.path.join(ROOT, package, "*.py")))
@@ -149,6 +159,13 @@ class LintCheckTests(unittest.TestCase):
             self.assertEqual(inline_ranges(source), [], source)
 
 
+    def test_files_compared_by_path_are_caught(self):
+        for operator in ("==", "!="):
+            source = f"x = 1\nif os.path.abspath(a) {operator} os.path.abspath(b):\n    pass\n"
+            self.assertEqual(files_compared_by_path(source), [2], source)
+        for source in ("os.path.samefile(a, b)", "found == os.path.abspath(a)"):
+            self.assertEqual(files_compared_by_path(source), [], source)
+
     def test_a_module_that_is_too_long_is_caught(self):
         sources = {"short.py": "x = 1\n" * MODULE_LINES, "long.py": "x = 1\n" * (MODULE_LINES + 1)}
         self.assertEqual(long_modules(sources, sources.get), ["long.py"])
@@ -203,6 +220,10 @@ class RepositoryLintTests(unittest.TestCase):
     def test_the_dispatcher_builds_no_git_range_inline(self):
         found = found_ranges(dispatcher_files(), read)
         self.assertEqual(found, [], "use revision_range, which refuses an empty end: git reads it as HEAD")
+
+    def test_no_module_compares_files_by_path(self):
+        found = [f"{name}:{number}" for name in package_modules() for number in files_compared_by_path(read(name))]
+        self.assertEqual(found, [], "use os.path.samefile: through a link, one file has two absolute paths")
 
     def test_no_module_is_too_long(self):
         self.assertEqual(long_modules(package_modules(), read), [], f"split modules over {MODULE_LINES} lines")
