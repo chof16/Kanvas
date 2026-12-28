@@ -24,6 +24,9 @@ class Orchestration:
     def orchestration_run(self):
         return self.orchestrator()["run_id"]
 
+    def orchestration_caller(self):
+        return self.orchestrator()["handle"]
+
     def orchestrator_ready(self):
         self.set_orchestrator(ready=1, failures=0, down=0, problem=None)
 
@@ -175,6 +178,15 @@ class Orchestration:
         for task_id, role, key in waiting:
             if not self.told(key):
                 found.append((key, task_id, f"{task_id} waits for the {role}: {self.board_task(task_id)['title']}"))
+        for task in self.board["tasks"] if waiting else []:
+            row = self.store.task(task["id"])
+            if not row or row["stage"] not in ("ready", "needs_human"):
+                continue
+            runs = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ?", task["id"])["n"]
+            key = f"ended:{task['id']}:{row['born']}:{row['stage']}:{runs}"
+            if not self.told(key):
+                stopped = "is ready" if row["stage"] == "ready" else "stopped for the human"
+                found.append((key, task["id"], f"{task['id']} {stopped}: what you held for it may start now"))
         for task in self.board["tasks"]:
             if task["state"] == "done" or not (task["state"] == "proposed" or self.store.task(task["id"])):
                 continue

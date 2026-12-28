@@ -23,6 +23,7 @@ DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|f
 LICENSE = re.compile(r"SPDX-License-Identifier|Copyright|Licensed under")
 AGENT_PROGRAMS = ("claude", "codex")
 ORCHESTRATOR_START = ("kanvas_dispatch/orchestrator_host.py", "start_orchestrator")
+SENDER_COMMANDS = ("run-create", "send", "worker-start")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
 
 
@@ -69,6 +70,14 @@ def starts_an_agent(words):
     return (command in (["agent", "launch"], ["orchestration", "dispatch"], ["automations", "create"])
             or "--agent" in words or command == ["terminal", "create"] and "--command" in words
             or command == ["terminal", "send"] or words[:1] != [] and words[0] in AGENT_PROGRAMS)
+
+
+def unnamed_senders(source):
+    lists = [[item.value for item in node.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+             for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.List, ast.Tuple))]
+    return [words[1] for words in lists
+            if words[:1] == ["orchestration"] and words[1:2] != [] and words[1] in SENDER_COMMANDS
+            and "--from" not in words]
 
 
 def agent_starts(source, allowed=""):
@@ -267,6 +276,12 @@ class RepositoryLintTests(unittest.TestCase):
         owner, function = ORCHESTRATOR_START
         self.assertEqual(len(agent_starts(read(owner))), 1)
         self.assertIn(f"def {function}(", read(owner))
+
+    def test_an_orchestration_call_names_its_sender(self):
+        planted = 'call(["orchestration", "worker-start", "--run", run])\ncall(["orchestration", "send", "--from", x])'
+        self.assertEqual(unnamed_senders(planted), ["worker-start"])
+        found = [f"{name}: {command}" for name in dispatcher_files() for command in unnamed_senders(read(name))]
+        self.assertEqual(found, [], "pass --from: not every Orca CLI reads the caller's terminal from the environment")
 
     def test_no_module_compares_files_by_path(self):
         found = [f"{name}:{number}" for name in package_modules() for number in files_compared_by_path(read(name))]

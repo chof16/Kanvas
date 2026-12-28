@@ -103,6 +103,8 @@ def orchestration(command, args):
             runs[option(args, "--to")[len("run:"):]].append(option(args, "--body"))
             return {"messageId": "msg"}, None
         if command == "worker-start":
+            if not option(args, "--from"):
+                return None, "no_active_sender_terminal"
             cwd = option(args, "--worktree")[len("path:"):]
             handle, workers[handle] = spawn(data, "_agent", cwd, option(args, "--spec"), option(args, "--agent"))
             return {"dispatchId": handle, "state": "ready"}, None

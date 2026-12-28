@@ -34,7 +34,7 @@ def state_lock(path, timeout=600):
 
 
 class Runner:
-    def bind(self, run_id):
+    def bind(self, run_id, caller):
         pass
 
     def start(self, spec):
@@ -62,16 +62,17 @@ OVER = (*SETTLED, "stopped")
 
 class OrcaRunner(Runner):
     def __init__(self, call):
-        self.call, self.run_id = call, lambda: None
+        self.call, self.run_id, self.caller = call, lambda: None, lambda: None
 
-    def bind(self, run_id):
-        self.run_id = run_id
+    def bind(self, run_id, caller):
+        self.run_id, self.caller = run_id, caller
 
     def start(self, spec):
         run = self.run_id()
-        if not run:
+        caller = self.caller()
+        if not run or not caller:
             raise Refused("There is no orchestration Run yet: the Orchestrator has not started")
-        args = ["orchestration", "worker-start", "--environment", "local", "--run", run,
+        args = ["orchestration", "worker-start", "--environment", "local", "--run", run, "--from", caller,
                 "--worktree", f"path:{spec.cwd}", "--agent", spec.agent,
                 "--task-title", naming.role_name(spec.task_id, spec.role), "--spec", spec.prompt]
         if spec.model:

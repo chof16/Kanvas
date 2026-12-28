@@ -181,6 +181,14 @@ class LaunchTests(OrchestratorCase):
         self.assertEqual([s.task_id for s in self.runner.started], ids[:5])
         self.assertEqual(self.notes("DV-06"), ["Waiting: it changes the same files as DV-01"])
         self.assertEqual(self.get("DV-06")["state"], "todo")
+        self.finish(d, "DV-01")
+        for role in ("reviewer", "simplifier", "retest"):
+            self.launch(d, "DV-01", role)
+            self.assertEqual(self.host.heard("DV-01 is ready"), 0)
+            self.finish(d, "DV-01")
+        d.tick()
+        d.tick()
+        self.assertEqual(self.host.heard("DV-01 is ready: what you held for it may start now"), 1)
 
     def test_t5_instructions_and_model_reach_the_coder_and_not_the_reviewer(self):
         self.put(self.ready("DV-01"))
@@ -426,6 +434,7 @@ class EveryStartTests(OrchestratorCase):
         self.assertEqual(len(starts), 5)
         for args in starts:
             self.assertEqual(args[args.index("--run") + 1], "run_1")
+            self.assertEqual(args[args.index("--from") + 1], "term_chat")
             prompt = args[args.index("--spec") + 1]
             self.assertIn("Orca worker on the model claude-haiku-5-5", prompt)
             self.assertIn("worker_done", prompt)

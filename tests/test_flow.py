@@ -310,11 +310,11 @@ class UnitTests(unittest.TestCase):
         with self.assertRaises(flow_errors.Refused):
             runner.start(spec)
         self.assertEqual(calls, [])
-        runner.bind(lambda: "run_1")
+        runner.bind(lambda: "run_1", lambda: "term_1")
         answers["orchestration worker-start"] = {"dispatchId": "ctx_1", "state": "ready"}
         self.assertEqual(runner.start(spec), "ctx_1")
         self.assertEqual(calls[-1], ["orchestration", "worker-start", "--environment", "local", "--run", "run_1",
-                                     "--worktree", "path:/w", "--agent", "claude", "--task-title", "DV-01 · Coder",
+                                     "--from", "term_1", "--worktree", "path:/w", "--agent", "claude", "--task-title", "DV-01 · Coder",
                                      "--spec", "Do it", "--model", "m", "--effort", "high"])
         runner.start(spec._replace(model="", effort=""))
         self.assertNotIn("--model", calls[-1])

@@ -40,7 +40,7 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
         self.store = run_store.Store(state_dir)
         self.host, self.fetched = host, float("-inf")
         for runner in runners.values():
-            runner.bind(self.orchestration_run)
+            runner.bind(self.orchestration_run, self.orchestration_caller)
         self.board = None
         self.named = {}
         os.makedirs(self.summaries, exist_ok=True)
@@ -77,7 +77,7 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
         self.workspaces.base = self.config["base_branch"]
         self.workspaces.parent_setting = self.config["parent_worktree"]
         for runner in self.runners.values():
-            runner.bind(self.orchestration_run)
+            runner.bind(self.orchestration_run, self.orchestration_caller)
         self.say_ignored_settings()
         self.publish()
         self.event("config", "reloaded")

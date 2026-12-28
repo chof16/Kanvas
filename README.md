@@ -289,13 +289,20 @@ Writes take a short lock and replace the file atomically, so several agents and 
 
 ## Automation with Kanvas Flow
 
-`kanvas_flow.py`, added in this fork, runs agents on the board's approved tasks. It needs [Orca](https://github.com/stablyai/orca), git and Python 3.8 or later, and runs from a checkout of this repository.
+`kanvas_flow.py`, added in this fork, runs agents on the board's approved tasks. It needs [Orca](https://github.com/stablyai/orca) with orchestration, git and Python 3.8 or later, and runs from a checkout of this repository.
 
 ```bash
 python kanvas_flow.py --board /absolute/path/to/kanvas.json run
 ```
 
-For each approved, unblocked task it creates one worktree and one branch, `tarea/<ID>-<slug>`, moves the task to Doing, and runs these roles in turn:
+Two things share the work:
+
+- **The Orchestrator**, an agent on a stronger model (`claude-opus-5-6` by default), decides what runs, when, with which model and with which context. It starts every other agent and answers their questions.
+- **The dispatcher**, the `run` command, keeps the rules. It refuses a start that is out of order, reads each agent's result, moves the tasks, runs `test_command`, pushes and removes what is finished. It starts no agent but the Orchestrator.
+
+There is one Orchestrator per board, in its own Orca terminal and worktree, and it owns an Orca orchestration Run, so Orca shows the other agents under it. Orca wakes it when a worker reports, asks or stops. The dispatcher sends it a message about each proposal, change request, approval, reply of yours and step that waits, once, and tells it when a task finishes while others wait. It keeps a brief of what it decided in the state folder. If its chat ends, or it says its context is full, a new one reads the brief and takes over the same Run. If it cannot be started twice in a row, agents already running go on, nothing new starts, and each waiting task says why.
+
+For each approved, unblocked task there is one worktree and one branch, `tarea/<ID>-<slug>`. The task moves to Doing when its Coder starts, and the roles run in turn:
 
 | Role | When | Then |
 |------|------|------|
@@ -304,13 +311,19 @@ For each approved, unblocked task it creates one worktree and one branch, `tarea
 | Reviewer | task in Review | on to Simplifier, or sent back to Coder |
 | Simplifier | after the review passes | retest with `test_command` |
 
+There is no limit on how many run at once: the Orchestrator chooses from the files the tasks touch and the memory and CPU that are free, and a task it holds says why. It can give the Coder, the Planner and the Simplifier extra instructions, never the Reviewer. It cannot approve, mark done, push, merge, or skip the review or the retest.
+
+A failed Simplifier or retest goes back to the Simplifier. When the Simplifier reports that the reviewed work itself is broken, or the Reviewer rejects it, it goes back to the Coder. Both count towards `max_loops`.
+
 A task is picked up only when its description has two lists, under `## Tests to implement` and `## Flows to test`; approving the task approves them, and the Reviewer has to pass every item. After the retest you mark the task done. After 3 failed attempts, or when it cannot go on, the task shows that it waits for you: reply with a note to let it try again. **Send back** restarts the Coder in the same worktree. Moving a running task yourself stops its agent.
 
-An agent that waits for a person, for a permission or an answer, puts one notice on its task saying which role waits and in which worktree and terminal to answer it; a card in Doing is highlighted as waiting for you until the agent goes on. Time spent waiting does not count against the run timeout.
+Each agent is an Orca orchestration worker. It writes its result file and then sends its end message (`worker_done`); the result file decides what happens to the task, and the dispatcher waits for the end message before it closes the worker, noting in its log when none came. An agent that waits for a person, for a permission or an answer, puts one notice on its task saying which role waits and in which worktree to answer it; a card in Doing is highlighted as waiting for you until the agent goes on. Time spent waiting does not count against the run timeout.
 
 The Planner never runs in your main clone. Each run gets a temporary worktree on a `kanvas-flow/planner/` branch, removed afterwards. If it holds changes or commits, or cannot be removed, it is kept and the task says so.
 
-In Orca, a task's worktree (and a Planner's temporary one) is a child of the worktree you started Kanvas Flow from, and its display name says which role is working: `VS-08 · Coder`, `VS-08 · Reviewer`, `VS-08 · Simplifier`, `VS-08 · Retest`, and `VS-08 · Ready` when it waits for you to accept it. The parent is the worktree, not the conversation in it. A worktree you renamed keeps your name, and its comment is left to the agents. If Orca refuses the parent or the name, the task runs anyway and the log says why. `parent_worktree` in `kanvas-flow.json` names another parent, as an absolute path or an Orca selector such as `branch:main`; `none` gives no parent, as does starting from outside Orca.
+When a task is done and its branch is merged into `base_branch`, its worktree and branch are removed from Orca, and a note says so. A worktree with uncommitted files or a working agent is kept. A branch merged by squash or rebase does not count as merged, so its worktree stays. With a remote `base_branch`, the dispatcher fetches it at most every 5 minutes to see the merge.
+
+In Orca, the Orchestrator's worktree is a child of the worktree you started Kanvas Flow from, a task's worktree (and a Planner's temporary one) is a child of the Orchestrator's, and its display name says which role is working: `VS-08 · Coder`, `VS-08 · Reviewer`, `VS-08 · Simplifier`, `VS-08 · Retest`, and `VS-08 · Ready` when it waits for you to accept it. The parent is the worktree, not the conversation in it. A worktree you renamed keeps your name, and its comment is left to the agents. If Orca refuses the parent or the name, the task runs anyway and the log says why. `parent_worktree` in `kanvas-flow.json` names another parent, as an absolute path or an Orca selector such as `branch:main`; `none` gives no parent, as does starting from outside Orca.
 
 CI and merging are not automated. So nothing counts as merged, and **a task that depends on another is not started**, even when the other is done, by you or by YOLO.
 
@@ -322,7 +335,9 @@ CI and merging are not automated. So nothing counts as merged, and **a task that
 | `resume ID` | Let a stopped task, or a failed pull request, try again |
 | `env` | Print the line that sets `KANVAS_BOARD`, so agents you start yourself use the same board |
 
-Every role is told to hand file reading to a subagent on its `reader` model (`claude-haiku-5-5` for Claude; empty for another agent until you set it, and then the agent reads for itself). What it reports about the code is kept as Markdown in the state folder, with the commit it describes, so later runs can find code to reuse; the prompts treat it as out of date for files changed since, and the Reviewer still reads the diff itself. Planner and Simplifier must leave that summary.
+The Orchestrator has its own commands, which you do not need: `launch ID ROLE` (with `--model` and `--instructions`), `wait ID "why"`, `ask ID "question"`, `brief --file F` and `orchestrator ready` or `retire`.
+
+Every role is told to hand file reading to an Orca worker on its `reader` model (`claude-haiku-5-5` for Claude; empty for another agent until you set it, and then the agent reads for itself). What it reports about the code is kept as Markdown in the state folder, with the commit it describes, so later runs can find code to reuse; the prompts treat it as out of date for files changed since, and the Reviewer still reads the diff itself. Planner and Simplifier must leave that summary.
 
 Summaries stay private to their project unless its `kanvas-flow.json` sets `share_summaries` to `true`. Then agents working on your other projects are pointed to them. Turning it off stops that at once.
 
@@ -330,7 +345,7 @@ Runs, events and logs are kept in SQLite in your user state folder (`~/.local/st
 
 The settings come from one file: the one given with `--config`, else `kanvas-flow.json` in the repository, else your own file for that board. With none, the defaults apply. Your own file keeps Kanvas Flow out of the project: it is `<repository folder>-<board hash>.json`, named like the board's state folder, in `~/.config/kanvas-flow/` (`XDG_CONFIG_HOME` changes it; `%APPDATA%\kanvas-flow\` on Windows). `run` prints its path when no file is found. A file created while the dispatcher runs is read after a restart.
 
-It sets `parallel` (2), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false), `pull_requests` (false), `parent_worktree` (where you start it) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude; you can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
+It sets `models` (the models a role or a launch may use, `claude-opus-5-6` and `claude-sonnet-5-6`), `max_loops` (3), `base_branch`, `test_command` (empty: the Reviewer retests), `share_summaries` (false), `pull_requests` (false), `parent_worktree` (where you start it) and, for each role, `runner`, `agent`, `model`, `effort` and `reader`. Every role defaults to Claude, the Orchestrator on `claude-opus-5-6` and the others on `claude-sonnet-5-6`; add a model to `models` to use it. An old `parallel` setting is ignored. You can set another agent Orca can launch, since agents report only through the Kanvas CLI, git and a result file. So far it has been tested with stand-in agents only. `skills_folder` (`~/.agents/skills`) is where the role prompts are. Changes to the file apply from the next run of an agent.
 
 ### Who pushes, who opens the pull request and who merges
 
@@ -404,16 +419,17 @@ On a task at `held` or `needs_human` it resets the loop count, and the work star
 
 ### Role skills
 
-The four role prompts are not in this repository. The dispatcher reads them from your skills folder, so all your projects share them. Before the first run, write these:
+The five role prompts are not in this repository. The dispatcher reads them from your skills folder, so all your projects share them. Before the first run, write these:
 
 | File in the skills folder | It has to tell the agent to |
 |---------------------------|-----------------------------|
+| `kanvas-orchestrator/SKILL.md` | take over its Run and read its brief; start agents only with `launch`; run tasks that change the same files one after another and say why one waits; watch free memory and CPU; answer workers or `ask` the human once; rewrite its brief after each decision; never approve, mark done, push, merge or skip a step |
 | `kanvas-planner/SKILL.md` | rewrite the proposal's description to say what the task achieves and when it is finished, ending with `## Tests to implement` (what is tested, at which level, what it proves) and `## Flows to test` (steps and expected result); change no file; `propose` the parts of an idea that is too large; report "ask" when it cannot write the lists |
 | `kanvas-coder/SKILL.md` | follow AGENTS.md; implement every approved test and flow; run the tests; commit on its branch and leave nothing uncommitted; not push, merge or change branch |
 | `kanvas-reviewer/SKILL.md` | change no file; check the branch's diff and every approved test and flow by ID; put what must be fixed in a note; report "ok" only when nothing must be |
 | `kanvas-simplifier/SKILL.md` | simplify only what the branch changed; keep every test and flow working and weaken no test; run the tests and commit; not push, merge or change branch |
 
-All four also say who pushes, who opens the pull request and who merges, as in the table above, and that marking a task done stops its agent.
+The four task roles also say who pushes, who opens the pull request and who merges, as in the table above, and that marking a task done stops its agent.
 
 Each file starts with frontmatter (`name`, `description`, and `disable-model-invocation: true` so that no agent uses it unasked), which the dispatcher leaves out of the prompt. To each prompt it adds the task, its tests and flows, the latest notes, the board commands, the result file's format and the rules it depends on. To call them yourself in Claude Code, link each folder into `~/.claude/skills/`.
 
