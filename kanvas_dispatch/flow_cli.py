@@ -5,7 +5,8 @@ import sys
 import time
 
 from kanvas_board import board_files
-from kanvas_dispatch import agent_runners, dispatcher, flow_settings, git_commands, worktrees
+from kanvas_dispatch import (agent_runners, dispatcher, flow_settings, git_commands, launch_requests,
+    orchestrator_host, worktrees)
 from kanvas_board.errors import KanvasError
 from kanvas_dispatch.flow_errors import FlowError
 
@@ -37,9 +38,10 @@ def build(args):
     def call(arguments):
         return worktrees.orca_call(command, arguments)
 
-    runners = {"orca": agent_runners.OrcaRunner(call, command), "command": agent_runners.CommandRunner()}
+    runners = {"orca": agent_runners.OrcaRunner(call), "command": agent_runners.CommandRunner()}
     workspaces = worktrees.OrcaWorkspaces(repo, config["base_branch"], call, config["parent_worktree"])
-    return dispatcher.Dispatcher(config, board, repo, state, workspaces, runners, config_path=path)
+    return dispatcher.Dispatcher(config, board, repo, state, workspaces, runners, config_path=path,
+                                 host=orchestrator_host.OrcaHost(call))
 
 
 def print_status(flow):
@@ -47,9 +49,42 @@ def print_status(flow):
     for row in flow.store.rows("SELECT * FROM tasks ORDER BY task_id"):
         print(f"{row['task_id']}  {row['stage']}  loops {row['loops']}  {row['branch'] or ''}".rstrip())
     for run in flow.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
-        print(f"running: {run['task_id']} {run['role']} ({run['agent'] or 'tests'})")
+        worker = f", {run['handle']}" if run["handle"] else ""
+        print(f"running: {run['task_id']} {run['role']} ({run['agent'] or 'tests'}{worker})")
+    state = flow.orchestrator()
+    health = f"not reachable: {state['problem']}" if state["down"] else "running" if state["handle"] else "not started"
+    print(f"orchestrator: {health}" + (f", Run {state['run_id']}" if state["run_id"] else ""))
     for event in reversed(flow.store.rows("SELECT * FROM events ORDER BY id DESC LIMIT 15")):
         print(f"{time.strftime('%m-%d %H:%M', time.localtime(event['at']))}  {event['task_id']}  {event['kind']}")
+
+
+def orchestrator_command(flow, args):
+    if args.command == "launch":
+        instructions = args.instructions
+        if args.instructions_file:
+            with open(args.instructions_file, encoding="utf-8") as f:
+                instructions = f.read()
+        run = flow.launch_step(args.id, args.role, args.model, (instructions or "").strip())
+        if not run:
+            print(f"{args.id}: the {args.role} was not started; the task on the board says why")
+            return 1
+        confirmed = f"started, worker {run['handle']}" if run["handle"] else "start not confirmed yet"
+        print(f"{run['task_id']}: {run['role']} {confirmed}")
+    elif args.command == "brief":
+        with open(args.file, encoding="utf-8") as f:
+            flow.write_brief(f.read())
+    elif args.command == "orchestrator":
+        flow.orchestrator_ready() if args.action == "ready" else flow.retire_orchestrator()
+    else:
+        flow.reload()
+        task = flow.board_task(args.id)
+        if not task:
+            raise FlowError(f"There is no task {args.id} on the board")
+        if args.command == "wait":
+            flow.orchestrator_note(task["id"], f"Waiting: {args.text}")
+        else:
+            flow.orchestrator_question(task["id"], args.text)
+    return 0
 
 
 def main(argv=None):
@@ -74,6 +109,21 @@ def main(argv=None):
     resume = sub.add_parser("resume", help="let a stopped task try again")
     resume.add_argument("id")
     sub.add_parser("env", help="print the line that points a shell's agents at the shared board")
+    launch = sub.add_parser("launch", help="start a task's next agent (the Orchestrator's command)")
+    launch.add_argument("id")
+    launch.add_argument("role", help=", ".join(launch_requests.LAUNCH_ROLES))
+    launch.add_argument("--model", help="one of the allowed 'models'")
+    extra = launch.add_mutually_exclusive_group()
+    extra.add_argument("--instructions", help="extra instructions for the agent, not for the Reviewer")
+    extra.add_argument("--instructions-file", help="the same, read from a file")
+    for name, help_text in (("wait", "record on a task why it waits"), ("ask", "put a question to the human")):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("id")
+        command.add_argument("text")
+    brief = sub.add_parser("brief", help="replace the Orchestrator's brief, in one step")
+    brief.add_argument("--file", required=True)
+    own = sub.add_parser("orchestrator", help="ready: it took over; retire: replace it, its context is full")
+    own.add_argument("action", choices=("ready", "retire"))
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
@@ -100,16 +150,22 @@ def main(argv=None):
                 finally:
                     lock.close()
             elif args.command == "resume":
+                chat = flow.orchestrator()["handle"]
+                if chat and os.environ.get("ORCA_TERMINAL_HANDLE") == chat:
+                    raise FlowError("Only the human resumes a stopped task")
                 flow.resume(args.id.upper())
             elif args.command == "status":
                 print_status(flow)
+            elif args.command != "logs":
+                with agent_runners.state_lock(os.path.join(flow.state_dir, "flow.lock")):
+                    return orchestrator_command(flow, args)
             else:
                 for row in flow.store.rows("SELECT * FROM logs WHERE run_key LIKE ? ORDER BY id",
                                            args.id.upper() + ":%"):
                     print(f"--- {row['run_key']}\n{row['text']}")
         finally:
             flow.close()
-    except (FlowError, KanvasError) as e:
+    except (FlowError, KanvasError, OSError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     return 0

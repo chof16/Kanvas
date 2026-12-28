@@ -11,7 +11,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
 COMMENT_FREE_TESTS = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
-                      "tests/test_modules.py")
+                      "tests/test_modules.py", "tests/test_orchestrator.py")
 PACKAGES = ("kanvas_board", "kanvas_dispatch")
 MODULE_LINES = 800
 DOCUMENTATION = (".md", ".rst", ".txt")
@@ -21,6 +21,8 @@ CARD_LOOKUP = "#kanban .kcard[data-id="
 CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
 LICENSE = re.compile(r"SPDX-License-Identifier|Copyright|Licensed under")
+AGENT_PROGRAMS = ("claude", "codex")
+ORCHESTRATOR_START = ("kanvas_dispatch/orchestrator_host.py", "start_orchestrator")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
 
 
@@ -58,6 +60,31 @@ def files_compared_by_path(source):
     return [node.lineno for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
             and is_abspath_call(node.left) and is_abspath_call(node.comparators[0])]
+
+
+def starts_an_agent(words):
+    command = words[:2]
+    if command == ["orchestration", "worker-start"]:
+        return False
+    return (command in (["agent", "launch"], ["orchestration", "dispatch"], ["automations", "create"])
+            or "--agent" in words or command == ["terminal", "create"] and "--command" in words
+            or command == ["terminal", "send"] or words[:1] != [] and words[0] in AGENT_PROGRAMS)
+
+
+def agent_starts(source, allowed=""):
+    tree = ast.parse(source)
+    permitted = {id(inner) for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == allowed
+                 for inner in ast.walk(node)}
+    return [node.lineno for node in ast.walk(tree)
+            if isinstance(node, (ast.List, ast.Tuple)) and id(node) not in permitted
+            and starts_an_agent([item.value for item in node.elts
+                                 if isinstance(item, ast.Constant) and isinstance(item.value, str)])]
+
+
+def found_agent_starts(names, source_of):
+    owner, function = ORCHESTRATOR_START
+    return [f"{name}:{number}" for name in names
+            for number in agent_starts(source_of(name), function if name == owner else "")]
 
 
 def package_modules(packages=PACKAGES):
@@ -166,6 +193,19 @@ class LintCheckTests(unittest.TestCase):
         for source in ("os.path.samefile(a, b)", "found == os.path.abspath(a)"):
             self.assertEqual(files_compared_by_path(source), [], source)
 
+    def test_t10_an_agent_started_any_other_way_is_caught(self):
+        for planted in ('["agent", "launch", "--agent", name]', '["terminal", "create", "--command", "claude"]',
+                        '["worktree", "create", "--name", x, "--agent", "claude"]', '["claude", "-p", prompt]',
+                        '["terminal", "send", "--text", x]', '("orchestration", "dispatch", "--task", x)'):
+            source = f"def start_orchestrator(call):\n    call({planted})\n"
+            self.assertEqual(agent_starts(source), [2], planted)
+            self.assertEqual(agent_starts(source, "start_orchestrator"), [], planted)
+            self.assertEqual(found_agent_starts(["kanvas_dispatch/launching.py"], lambda name: source),
+                             ["kanvas_dispatch/launching.py:2"], planted)
+        for fine in ('["orchestration", "worker-start", "--agent", a]', '["terminal", "create", "--title", t]',
+                     '["worktree", "create", "--repo", r]', '["agent", "list", "--worktree", w]'):
+            self.assertEqual(agent_starts(f"call({fine})\n"), [], fine)
+
     def test_a_module_that_is_too_long_is_caught(self):
         sources = {"short.py": "x = 1\n" * MODULE_LINES, "long.py": "x = 1\n" * (MODULE_LINES + 1)}
         self.assertEqual(long_modules(sources, sources.get), ["long.py"])
@@ -201,7 +241,7 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertEqual(found, [], "never turn the browser's sandbox or web security off")
 
     def test_no_role_prompt_is_copied_into_the_repository(self):
-        roles = ("planner", "coder", "reviewer", "simplifier")
+        roles = ("planner", "coder", "reviewer", "simplifier", "orchestrator")
         headings = {f"# {role.title()}" for role in roles}
         folders = {f"kanvas-{role}" for role in roles}
         copies = [name for name in repository_files()
@@ -220,6 +260,13 @@ class RepositoryLintTests(unittest.TestCase):
     def test_the_dispatcher_builds_no_git_range_inline(self):
         found = found_ranges(dispatcher_files(), read)
         self.assertEqual(found, [], "use revision_range, which refuses an empty end: git reads it as HEAD")
+
+    def test_t10_only_worker_start_and_the_one_orchestrator_start_start_agents(self):
+        found = found_agent_starts(dispatcher_files(), read)
+        self.assertEqual(found, [], "start agents with orchestration worker-start, through OrcaRunner")
+        owner, function = ORCHESTRATOR_START
+        self.assertEqual(len(agent_starts(read(owner))), 1)
+        self.assertIn(f"def {function}(", read(owner))
 
     def test_no_module_compares_files_by_path(self):
         found = [f"{name}:{number}" for name in package_modules() for number in files_compared_by_path(read(name))]

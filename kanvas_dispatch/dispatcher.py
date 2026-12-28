@@ -6,8 +6,9 @@ import sys
 import time
 
 from kanvas_board import board_files, board_model
-from kanvas_dispatch import (board_following, flow_settings, launching, outcomes, planning,
-    pull_request_steps, role_display, run_checks, run_store, skills, stages, summaries)
+from kanvas_dispatch import (agent_runners, board_following, flow_settings, launch_requests, launching,
+    merged_cleanup, orchestration, outcomes, planning, pull_request_steps, role_display, run_checks, run_store,
+    skills, stages, summaries)
 from kanvas_board.errors import KanvasError
 from kanvas_dispatch.flow_errors import FlowError
 
@@ -24,9 +25,10 @@ def send_back(board, ref, reason, by=flow_settings.NAME):
 
 class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.RoleDisplay,
                  board_following.BoardFollowing, stages.Stages, planning.Planning, launching.Launching,
-                 run_checks.RunChecks, outcomes.Outcomes, pull_request_steps.PullRequestSteps):
+                 launch_requests.LaunchRequests, orchestration.Orchestration, run_checks.RunChecks, outcomes.Outcomes,
+                 pull_request_steps.PullRequestSteps, merged_cleanup.MergedCleanup):
     def __init__(self, config, board, repo, state_dir, workspaces, runners, clock=time.time, out=print,
-                 config_path=None, library=None):
+                 config_path=None, library=None, host=None):
         self.board_path, self.repo, self.state_dir = board, repo, state_dir
         self.summaries = os.path.join(state_dir, "summaries")
         self.library = library or os.path.join(flow_settings.state_root(), "library")
@@ -36,11 +38,15 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
         self.config_path, self.config_stamp = config_path, self.stamp(config_path)
         self.config = self.checked(config)
         self.store = run_store.Store(state_dir)
+        self.host, self.fetched = host, float("-inf")
+        for runner in runners.values():
+            runner.bind(self.orchestration_run)
         self.board = None
         self.named = {}
         os.makedirs(self.summaries, exist_ok=True)
         self.published = False
         self.retried = False
+        self.say_ignored_settings()
 
     def close(self):
         self.store.close()
@@ -52,7 +58,8 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
         return status.st_mtime_ns, status.st_size
 
     def checked(self, config):
-        for role, settings in config["roles"].items():
+        for role in flow_settings.AGENT_ROLES:
+            settings = config["roles"][role]
             if settings["runner"] not in self.runners:
                 raise FlowError(f"Role {role}: no runner called '{settings['runner']}'")
         return config
@@ -69,8 +76,15 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
             return
         self.workspaces.base = self.config["base_branch"]
         self.workspaces.parent_setting = self.config["parent_worktree"]
+        for runner in self.runners.values():
+            runner.bind(self.orchestration_run)
+        self.say_ignored_settings()
         self.publish()
         self.event("config", "reloaded")
+
+    def say_ignored_settings(self):
+        for key in self.config["ignored"]:
+            self.event("config", "ignored", f"'{key}' is no longer a setting: the Orchestrator decides", once=True)
 
     def reload(self):
         self.board = board_files.load_board(self.board_path)
@@ -78,8 +92,8 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
     def board_task(self, task_id):
         return board_model.task_map(self.board).get(task_id.upper())
 
-    def cli(self, *args, text=None):
-        command = [sys.executable, flow_settings.KANVAS_PY, "--board", self.board_path, "--as", flow_settings.NAME, *args]
+    def cli(self, *args, text=None, by=flow_settings.NAME):
+        command = [sys.executable, flow_settings.KANVAS_PY, "--board", self.board_path, "--as", by, *args]
         if text is not None:
             command.append("--stdin")
         proc = subprocess.run(command, input=(text or "").encode("utf-8"), capture_output=True)
@@ -139,6 +153,10 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
             self.end_run(run, "cancelled", why)
 
     def tick(self):
+        with agent_runners.state_lock(os.path.join(self.state_dir, "flow.lock")):
+            self.follow_all()
+
+    def follow_all(self):
         self.reload_config()
         self.reload()
         if not self.published:
@@ -152,11 +170,9 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
         for run in self.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
             self.guard(run["task_id"], self.check_run, run["key"])
         for task in list(self.board["tasks"]):
-            self.guard(task["id"], self.claim, task["id"])
+            self.guard(task["id"], self.forget_replaced, task["id"])
         for task in list(self.board["tasks"]):
             self.guard(task["id"], self.advance, task["id"])
-        for task in list(self.board["tasks"]):
-            self.guard(task["id"], self.plan, task["id"])
         for place in self.working_places():
             self.guard(place[0], self.show_role, place)
         for wait in self.store.rows("SELECT * FROM waits"):
@@ -165,19 +181,17 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
             self.guard(row["task_id"], self.sweep_planner, row["run_key"])
         for row in self.store.rows("SELECT * FROM tasks WHERE pr = 'pending'"):
             self.guard(row["task_id"], self.open_pull_request, row["task_id"])
+        for row in self.store.rows("SELECT * FROM tasks WHERE stage = 'ready' AND worktree IS NOT NULL"):
+            self.guard(row["task_id"], self.remove_merged, row["task_id"])
+        self.guard(orchestration.LOG_NAME, lambda _: self.keep_orchestrator(), None)
+        waiting = self.waiting()
+        self.guard(orchestration.LOG_NAME, self.notify, waiting)
 
     def guard(self, task_id, step, argument):
         try:
             step(argument)
         except (FlowError, KanvasError, OSError, sqlite3.Error) as e:
             self.event(task_id, "error", str(e), once=True)
-
-    def slots_left(self):
-        marks = ", ".join("?" * len(stages.ACTIVE))
-        busy = self.store.row(f"SELECT COUNT(*) AS n FROM tasks WHERE stage IN ({marks})", *stages.ACTIVE)["n"]
-        busy += self.store.row("SELECT COUNT(*) AS n FROM runs WHERE role = 'planner' "
-                               "AND state IN ('starting', 'running')")["n"]
-        return self.config["parallel"] - busy
 
     def resume(self, task_id):
         self.reload()

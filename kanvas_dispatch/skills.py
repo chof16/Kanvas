@@ -35,7 +35,7 @@ class SkillChecks:
 
     def require_skills(self):
         missing = [f"{skill_name(role)} (looked for {skill_path(self.config['skills_folder'], role)})"
-                   for role in flow_settings.AGENT_ROLES if not self.skill(role)]
+                   for role in flow_settings.ROLES if not self.skill(role)]
         if missing:
             raise FlowError("Missing or empty role skill, so nothing was started:\n  " + "\n  ".join(missing))
 

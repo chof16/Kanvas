@@ -13,10 +13,14 @@ FLOW_PY = os.path.join(HERE, "kanvas_flow.py")
 NAME = "kanvas-flow"
 CONFIG_FILE = "kanvas-flow.json"
 AGENT_ROLES = ("planner", "coder", "reviewer", "simplifier")
+ORCHESTRATOR = "orchestrator"
+ROLES = (ORCHESTRATOR, *AGENT_ROLES)
+MODELS = ["claude-opus-5-6", "claude-sonnet-5-6"]
+RETIRED = ("parallel",)
 DEFAULT_ROLE = {"runner": "orca", "agent": "claude", "model": "claude-sonnet-5-6", "effort": "high",
                 "reader": "claude-haiku-5-5"}
 DEFAULTS = {
-    "parallel": 2,
+    "models": MODELS,
     "max_loops": 3,
     "base_branch": "origin/main",
     "poll_seconds": 5,
@@ -29,17 +33,22 @@ DEFAULTS = {
     "skills_folder": "~/.agents/skills",
     "orca_command": "orca",
     "parent_worktree": None,
-    "roles": {role: DEFAULT_ROLE for role in AGENT_ROLES},
+    "roles": {ORCHESTRATOR: dict(DEFAULT_ROLE, model="claude-opus-5-6"),
+              **{role: DEFAULT_ROLE for role in AGENT_ROLES}},
 }
 
 
 def load_config(path=None):
     config = json.loads(json.dumps(DEFAULTS))
+    ignored = []
     if path:
         try:
             data = json.loads(text_files.read_text_file(path))
             roles = data.pop("roles", {})
-            unknown = sorted(set(data) - set(config)) + sorted(set(roles) - set(AGENT_ROLES))
+            ignored = [key for key in RETIRED if key in data]
+            for key in ignored:
+                del data[key]
+            unknown = sorted(set(data) - set(config)) + sorted(set(roles) - set(ROLES))
             unknown += sorted({key for settings in roles.values() for key in set(settings) - set(DEFAULT_ROLE)})
         except (OSError, ValueError, AttributeError, TypeError) as e:
             raise FlowError(f"Cannot read the config {path}: {e}")
@@ -50,9 +59,12 @@ def load_config(path=None):
             if settings.get("agent", DEFAULT_ROLE["agent"]) != DEFAULT_ROLE["agent"]:
                 config["roles"][role].update(model="", effort="", reader="")
             config["roles"][role].update(settings)
-    for key in ("parallel", "max_loops"):
-        if not isinstance(config[key], int) or config[key] < 1:
-            raise FlowError(f"'{key}' must be a whole number of 1 or more")
+    config["ignored"] = ignored
+    if not isinstance(config["max_loops"], int) or config["max_loops"] < 1:
+        raise FlowError("'max_loops' must be a whole number of 1 or more")
+    models = config["models"]
+    if not isinstance(models, list) or not models or not all(isinstance(model, str) and model for model in models):
+        raise FlowError("'models' must be a list of model names")
     for key in ("share_summaries", "pull_requests"):
         if not isinstance(config[key], bool):
             raise FlowError(f"'{key}' must be true or false")
@@ -68,6 +80,9 @@ def load_config(path=None):
             raise FlowError(f"Role {role}: every setting must be text")
         if settings["effort"] and not settings["model"]:
             raise FlowError(f"Role {role}: 'effort' needs a 'model'")
+        if settings["model"] and settings["model"] not in models:
+            raise FlowError(f"Role {role}: the model '{settings['model']}' is not allowed. 'models' allows "
+                            f"{', '.join(models)}; add it there to use it.")
     return config
 
 

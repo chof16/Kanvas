@@ -22,7 +22,7 @@ def retry_hint(role):
 
 
 class Launching:
-    def launch(self, task, role, cwd, row, key=None):
+    def launch(self, task, role, cwd, row, key=None, model=None, instructions=""):
         born = str(task.get("at") or "")
         if not key:
             number = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND born = ? AND role = ?",
@@ -35,9 +35,11 @@ class Launching:
             command = [sys.executable if a == "{python}" else a for a in self.config["test_command"]]
         else:
             settings = self.config["roles"]["reviewer" if role == "retest" else role]
+            settings = dict(settings, model=model) if model else settings
             runner = settings["runner"]
         spec = agent_runners.RunSpec(key, task["id"], role, settings["agent"], settings["model"], settings["effort"], cwd,
-                                     "" if command else self.prompt(task, role, settings, cwd, result, row), result, command)
+                                     "" if command else self.prompt(task, role, settings, cwd, result, row, instructions),
+                                     result, command)
         head = git_commands.git(cwd, "rev-parse", "HEAD")
         if os.path.exists(result):
             os.remove(result)
@@ -58,7 +60,7 @@ class Launching:
             return
         self.store.update("runs", key, state="running", handle=handle)
 
-    def prompt(self, task, role, settings, cwd, result, row):
+    def prompt(self, task, role, settings, cwd, result, row, instructions):
         name = "reviewer" if role == "retest" else role
         text = self.skill(name)
         if not text:
@@ -75,12 +77,16 @@ class Launching:
         checks = checklists.checklist(task.get("desc", "")) if role in ("coder", "reviewer", "simplifier") else []
         if checks:
             lines += ["", "Approved tests and flows, by ID:", ""] + [f"- {key}: {item}" for key, item in checks]
-        notes = [f"- {n.get('by')}: {n.get('text')}"[:1000] for n in (task.get("notes") or [])[-8:]]
+        notes = [n for n in task.get("notes") or []
+                 if name != "reviewer" or not str(n.get("by") or "").endswith(f"-{flow_settings.ORCHESTRATOR}")]
+        notes = [f"- {n.get('by')}: {n.get('text')}"[:1000] for n in notes[-8:]]
         if notes:
             lines += ["", "Latest notes on the board:", ""] + notes
-        if role == "coder" and row and row["feedback"]:
+        if role in ("coder", "simplifier") and row and row["feedback"]:
             lines += ["", "Fix this first:", "", row["feedback"][:4000]]
-        lines += self.reading_lines(settings["reader"])
+        if instructions and name != "reviewer":
+            lines += ["", "## From the Orchestrator", "", instructions[:4000]]
+        lines += self.reading_lines(settings["reader"], settings["agent"])
         lines += ["", "## Rules that always apply", "", f"- {ROLE_RULES[name]}"]
         lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
                   f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
@@ -99,7 +105,13 @@ class Launching:
             lines.append('    {"status": "ok", "summary": "...", "reading": "..."}')
         needed = "Required" if role in SUMMARY_REQUIRED else "Optional"
         lines += ['status is "ok", "fail", or "ask" (the summary is then your question for the human).',
-                  f'reading is the Markdown summary of the files you read, naming each file. {needed}.', ""]
+                  f'reading is the Markdown summary of the files you read, naming each file. {needed}.',
+                  "", "## Reporting", "",
+                  "- Write the result file first. It decides what happens to the task.",
+                  "- Then send your one worker_done exactly as your Orca preamble says: outcome succeeded when you "
+                  "finished, failed when you could not. Do not end your turn without it.",
+                  "- When you cannot go on without an answer, ask your coordinator with `orca orchestration ask`. It "
+                  "is the Orchestrator, which answers or takes the question to the human.", ""]
         return "\n".join(lines)
 
     def spec_of(self, run):

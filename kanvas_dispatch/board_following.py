@@ -7,39 +7,39 @@ class BoardFollowing:
         row = self.store.task(task_id)
         return bool(row and row["merged_at"])
 
-    def claim(self, task_id):
-        task = self.board_task(task_id)
-        if not task:
-            return
-        row = self.store.task(task_id)
-        born = str(task.get("at") or "")
-        if row and row["born"] != born:
-            if task["state"] != "todo":
-                return
+    def forget_replaced(self, task_id):
+        task, row = self.board_task(task_id), self.store.task(task_id)
+        if task and row and row["born"] != str(task.get("at") or "") and task["state"] == "todo":
             self.store.write("DELETE FROM tasks WHERE task_id = ?", task_id)
-            row = None
+
+    def unready(self, task_id):
+        task, row = self.board_task(task_id), self.store.task(task_id)
+        if row and row["born"] != str(task.get("at") or ""):
+            return "an earlier task with this ID is still tracked"
         if row and row["stage"] != "queued":
-            return
-        tasks = board_model.task_map(self.board)
-        if not row and (task["state"] != "todo" or self.store.active_run(task_id)):
-            return
+            return f"it is at stage '{row['stage']}'"
+        if task["state"] not in (("todo", "doing") if row else ("todo",)):
+            return "it is not an approved task that is waiting"
         if task["state"] == "todo":
-            if board_model.unmet_deps(task, tasks):
-                return
+            if board_model.unmet_deps(task, board_model.task_map(self.board)):
+                return "its dependencies are not done"
             waiting = [d for d in task.get("deps", []) if not self.is_merged(d)]
             if waiting:
                 self.event(task_id, "waiting for merge", ", ".join(waiting), once=True)
-                return
+                return f"it waits for the merge of {', '.join(waiting)}"
+        if not row and not checklists.checklist(task.get("desc", "")):
+            self.note_once(task_id, checklists.NO_LISTS)
+            return "its description lacks the two lists"
+        return None
+
+    def claim(self, task_id):
+        row = self.store.task(task_id)
         if not row:
-            if not checklists.checklist(task.get("desc", "")):
-                self.note_once(task_id, checklists.NO_LISTS)
-                return
-        if self.slots_left() < 1:
-            return
-        if not row:
+            born = str(self.board_task(task_id).get("at") or "")
             self.store.write("INSERT INTO tasks (task_id, born, stage) VALUES (?, ?, 'queued')", task_id, born)
             row = self.store.task(task_id)
-        self.move(task_id, "code" if row["worktree"] else "worktree")
+        if row["stage"] == "queued":
+            self.move(task_id, "code" if row["worktree"] else "worktree")
 
     def follow_board(self, task_id):
         with self.store.atomic():

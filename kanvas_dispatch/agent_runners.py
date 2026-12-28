@@ -1,13 +1,13 @@
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
 from collections import namedtuple
+from contextlib import contextmanager
 
-from kanvas_dispatch import flow_settings
-from kanvas_dispatch.flow_errors import FlowError
+from kanvas_dispatch import flow_settings, naming
+from kanvas_dispatch.flow_errors import FlowError, Refused
 
 
 RunSpec = namedtuple("RunSpec", "key task_id role agent model effort cwd prompt result_path command")
@@ -23,12 +23,28 @@ def try_lock(path):
     return db
 
 
+@contextmanager
+def state_lock(path, timeout=600):
+    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    try:
+        db.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        db.close()
+
+
 class Runner:
+    def bind(self, run_id):
+        pass
+
     def start(self, spec):
         raise NotImplementedError
 
     def poll(self, handle, spec):
         raise NotImplementedError
+
+    def reported(self, handle, spec):
+        return True
 
     def alive(self, spec):
         return None
@@ -40,57 +56,88 @@ class Runner:
         return True
 
 
+SETTLED = ("succeeded", "failed")
+OVER = (*SETTLED, "stopped")
+
+
 class OrcaRunner(Runner):
-    def __init__(self, call, command="orca"):
-        self.call, self.command = call, command
+    def __init__(self, call):
+        self.call, self.run_id = call, lambda: None
+
+    def bind(self, run_id):
+        self.run_id = run_id
 
     def start(self, spec):
-        args = ["agent", "launch", "--agent", spec.agent, "--worktree", f"path:{spec.cwd}", "--surface", "terminal",
-                "--prompt", spec.prompt]
+        run = self.run_id()
+        if not run:
+            raise Refused("There is no orchestration Run yet: the Orchestrator has not started")
+        args = ["orchestration", "worker-start", "--environment", "local", "--run", run,
+                "--worktree", f"path:{spec.cwd}", "--agent", spec.agent,
+                "--task-title", naming.role_name(spec.task_id, spec.role), "--spec", spec.prompt]
         if spec.model:
             args += ["--model", spec.model] + (["--effort", spec.effort] if spec.effort else [])
         result = self.call(args)
-        launch = result.get("launch") or result
-        handle = (launch.get("outcome") or {}).get("handle") or result.get("agentTerminalHandle")
-        if not handle:
-            raise FlowError("orca agent launch returned no terminal handle")
-        return handle
+        if result.get("state") == "failed" or result.get("failedStage"):
+            raise Refused(f"orca orchestration worker-start failed at {result.get('failedStage') or 'its start'}")
+        if not result.get("dispatchId") or result.get("state") == "outcome_unknown":
+            raise FlowError("orca orchestration worker-start did not confirm a worker")
+        return result["dispatchId"]
 
-    def _terminals(self, cwd):
-        return self.call(["terminal", "list", "--worktree", f"path:{cwd}"]).get("terminals", [])
+    def _show(self, handle):
+        return self.call(["orchestration", "worker-show", "--dispatch", handle, "--full"])
+
+    def _state(self, handle):
+        return (self._show(handle).get("worker") or {}).get("state")
 
     def poll(self, handle, spec):
         try:
-            terminals = self._terminals(spec.cwd)
-            terminal = next((t for t in terminals if t.get("handle") == handle), None)
-            if not terminal:
-                return "unknown" if any(t.get("agentIdentity") for t in terminals) else "exited"
-            pane = f"{terminal.get('tabId')}:{terminal.get('leafId')}"
-            agents = self.call(["agent", "list", "--worktree", f"path:{spec.cwd}"]).get("agents", [])
+            shown = self._show(handle)
         except FlowError:
             return "unknown"
-        agent = next((a for a in agents if a.get("paneKey") == pane), None)
-        if not agent:
-            return "running" if terminal.get("agentIdentity") else "idle"
-        return {"blocked": "waiting", "waiting": "waiting", "done": "idle"}.get(agent.get("state"), "running")
+        state = (shown.get("worker") or {}).get("state")
+        seen = shown.get("projection") or {}
+        liveness = (seen.get("liveness") or {}).get("verdict")
+        if state in SETTLED:
+            return "idle"
+        if state == "stopped" or liveness == "exited":
+            return "exited"
+        if (shown.get("observation") or {}).get("agentWait"):
+            return "waiting"
+        if liveness == "unverifiable":
+            return "unknown"
+        return "idle" if (seen.get("stage") or {}).get("activity") == "idle" else "running"
+
+    def reported(self, handle, spec):
+        try:
+            return self._state(handle) in SETTLED
+        except FlowError:
+            return False
 
     def alive(self, spec):
+        run = self.run_id()
+        if not run:
+            return False
         try:
-            return any(t.get("agentIdentity") for t in self._terminals(spec.cwd))
+            workers = self.call(["orchestration", "worker-list", "--run", run, "--limit", "100"]).get("workers", [])
         except FlowError:
             return None
+        return any(str(w.get("workspace", "")).partition("::")[2] == spec.cwd and w.get("liveness") != "exited"
+                   and w.get("state") not in OVER for w in workers)
 
     def read(self, handle):
         try:
-            proc = subprocess.run([shutil.which(self.command) or self.command, "terminal", "read", "--terminal", handle],
-                                  capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
+            result = self.call(["orchestration", "worker-read", "--dispatch", handle, "--limit", "100"])
+        except FlowError:
             return ""
-        return proc.stdout
+        messages = (result.get("transcript") or {}).get("messages") or []
+        said = [str(block["text"]) for message in messages if message.get("role") != "user"
+                for block in message.get("blocks") or [] if block.get("text")]
+        return "\n".join(said or [str(line) for line in (result.get("terminal") or {}).get("tail") or []])
 
     def close(self, handle):
         try:
-            self.call(["terminal", "close", "--terminal", handle, "--tab"])
+            verb = "worker-release" if self._state(handle) in OVER else "worker-stop"
+            self.call(["orchestration", verb, "--dispatch", handle])
         except FlowError:
             return False
         return True
