@@ -2,7 +2,8 @@ import json
 import os
 import sys
 
-from kanvas_board import command_helpers, installation
+from kanvas_board import installation
+from kanvas_board.commands import command_helpers
 from kanvas_board.board import board_files, board_model, image_files
 from kanvas_board.errors import KanvasError
 

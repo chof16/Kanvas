@@ -5,7 +5,8 @@ import time
 import webbrowser
 from urllib.parse import quote, unquote
 
-from kanvas_board import command_helpers, installation, login_service, running_server, text_files, user_state
+from kanvas_board import installation, login_service, running_server, text_files, user_state
+from kanvas_board.commands import command_helpers
 from kanvas_board.board import board_files
 from kanvas_board.errors import KanvasError
 
