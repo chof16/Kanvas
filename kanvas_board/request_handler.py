@@ -6,9 +6,8 @@ from html import escape
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from kanvas_board import (
-    board_files, board_model, engram_proxy, image_files, installation, qr_codes, release, text_files,
-)
+from kanvas_board import engram_proxy, installation, qr_codes, release, text_files
+from kanvas_board.board import board_files, board_model, image_files
 from kanvas_board.activity import git_changes, orca_activity
 from kanvas_board.errors import KanvasError
 from kanvas_board.activity.git_changes import GitError, Refused

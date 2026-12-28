@@ -24,10 +24,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from kanvas_board import (  # noqa: E402
-    board_files, board_model, board_server, cli, command_helpers, errors, image_files, installation, login_service,
-    project_setup, qr_codes, read_commands, release, request_handler, running_server, tailnet, text_files,
-    user_state, write_commands,
+    board_server, cli, command_helpers, errors, installation, login_service, project_setup, qr_codes, read_commands,
+    release, request_handler, running_server, tailnet, text_files, user_state, write_commands,
 )
+from kanvas_board.board import board_files, board_model, image_files  # noqa: E402
 
 # The CLI processes the tests start inherit the environment; they must never reach a real board.
 os.environ.pop("KANVAS_BOARD", None)

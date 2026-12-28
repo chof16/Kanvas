@@ -3,7 +3,8 @@ import json
 import os
 from html import escape
 
-from kanvas_board import board_files, board_model, command_helpers, image_files, installation, text_files
+from kanvas_board import command_helpers, installation, text_files
+from kanvas_board.board import board_files, board_model, image_files
 from kanvas_board.errors import KanvasError
 
 

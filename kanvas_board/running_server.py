@@ -5,7 +5,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from kanvas_board import board_files, command_helpers
+from kanvas_board import command_helpers
+from kanvas_board.board import board_files
 from kanvas_board.errors import KanvasError
 
 

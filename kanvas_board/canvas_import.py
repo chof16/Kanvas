@@ -3,7 +3,8 @@ import os
 import re
 from collections import Counter
 
-from kanvas_board import board_files, board_model, command_helpers, text_files
+from kanvas_board import command_helpers, text_files
+from kanvas_board.board import board_files, board_model
 from kanvas_board.errors import KanvasError
 
 

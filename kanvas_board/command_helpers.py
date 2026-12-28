@@ -1,7 +1,8 @@
 import os
 import sys
 
-from kanvas_board import board_files, board_model, installation, text_files
+from kanvas_board import installation, text_files
+from kanvas_board.board import board_files, board_model
 from kanvas_board.errors import KanvasError
 
 

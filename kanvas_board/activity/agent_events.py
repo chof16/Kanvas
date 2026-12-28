@@ -6,7 +6,8 @@ import sys
 import threading
 import time
 
-from kanvas_board import board_files, board_model, text_files, user_state
+from kanvas_board import text_files, user_state
+from kanvas_board.board import board_files, board_model
 from kanvas_board.activity import orca_activity
 from kanvas_board.activity.orca_activity import ActivityError
 

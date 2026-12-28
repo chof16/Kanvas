@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from kanvas_board import board_files, board_model
+from kanvas_board.board import board_files, board_model
 from kanvas_dispatch import (board_following, flow_settings, launching, outcomes, planning,
     pull_request_steps, role_display, run_checks, run_store, skills, stages, summaries)
 from kanvas_board.errors import KanvasError
