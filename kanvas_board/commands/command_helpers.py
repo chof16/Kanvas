@@ -111,7 +111,8 @@ def print_task(board, task):
     print(f"{task['id']}  {task['title']}")
     print(f"State:  {board_model.view_state(task, tasks)}{started_line(task)}")
     if q := board_model.open_question(task):
-        print(f"Waits:  for the human to reply to the question {q.get('by') or 'agent'} asked; the next note ends the wait")
+        print(f"Waits:  for the human to reply to the question {q.get('by') or 'agent'} asked; "
+              f"the next note ends the wait, unless it starts with '{board_model.WAITING}'")
     if changes_mark(task, cover):
         print(f"Revise: the human asked for changes (see the notes); change the proposal with "
               f"`{installation.command_line('edit ' + task['id'])}` and say what you changed with -m, which answers the request")

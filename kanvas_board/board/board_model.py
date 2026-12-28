@@ -249,7 +249,7 @@ def is_status(note):
 def open_question(task):
     """The note in which the agent working on `task` asked the human something in its chat, while it waits.
 
-    The next note, from anyone, ends the wait, and so does the task leaving doing (mirrored in kanvas.html).
+    The next note, from anyone, ends the wait unless it is a status, and so does the task leaving doing (mirrored in kanvas.html).
     """
     notes = [n for n in task.get("notes") or [] if not is_status(n)]
     last = notes[-1] if task.get("state") == "doing" and notes else None
@@ -268,7 +268,7 @@ CHANGES = "Changes requested:"
 def change_request(task):
     """The note in which the human asked for changes to a proposal, until an agent answers it.
 
-    A note from an agent after it answers it, and so does the task leaving proposed (mirrored in kanvas.html).
+    A note from an agent after it answers it unless it is a status, and so does the task leaving proposed (mirrored in kanvas.html).
     """
     if task.get("state") != "proposed":
         return None

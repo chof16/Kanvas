@@ -1239,7 +1239,8 @@ function approveJoining(b, before) {
 }
 
 // The note in which the agent working on `t` asked the human something in its chat, while it waits. The next note,
-// from anyone, ends the wait, and so does the task leaving doing (mirrors open_question in kanvas.py).
+// from anyone, ends the wait unless it is a status, and so does the task leaving doing (mirrors open_question in
+// board_model.py).
 const QUESTION = "Question:";
 const WAITING = "Waiting:";
 const isStatus = (n) => n.by !== "human" && String(n.text || "").startsWith(WAITING);
@@ -1262,7 +1263,8 @@ function worker(t) {
 }
 
 // The note in which the human asked for changes to a proposal, until an agent answers it: a note from an agent after
-// it answers it, and so does the task leaving proposed (mirrors change_request in kanvas.py).
+// it answers it unless it is a status, and so does the task leaving proposed (mirrors change_request in
+// board_model.py).
 const CHANGES = "Changes requested:";
 function changeRequest(t) {
   if (t.state !== "proposed") return null;
@@ -4365,7 +4367,7 @@ function nowCard(t, vs, ro, note) {
       : note ? h("div", { class: "now-body md", html: markdown(q ? questionText(q) : cr ? changesText(cr) : note.text || ""), ondblclick: ro ? null : () => editNote(t, note) })
       : body ? h("div", { class: "now-body md" }, body) : null,
     q && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
-    cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request.`)) : null,
+    cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request, unless it starts with "${WAITING}".`)) : null,
     mine && !q && !ro && !editing ? h("div", { class: "now-hint" }, h("span", {}, "You started it. An agent you tell to ", say(), " takes it over.")) : null,
     yolo,
     moves.length || ya ? h("div", { class: "now-actions" },
