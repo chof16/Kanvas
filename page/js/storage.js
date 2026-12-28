@@ -234,7 +234,7 @@ function announce(moves, withdrawn, where = null, b = board) {
     ...withdrawn.map((t) => ({ id: t.id, title: t.title, verb: "withdrew", state: null, by: null })),
     ...shown.map(([t, old]) => {
       const last = t.notes[t.notes.length - 1], by = last && t.notes.length > (old ? old.notes.length : 0) ? last.by : !old && t.by !== "human" ? t.by || null : null;
-      if (asked(old, t)) return { id: t.id, title: t.title, verb: "asks", state: "ask", by };
+      if (asked(old, t)) return { id: t.id, title: t.title, verb: "asks", state: "ask", by: openQuestion(t).by || null };
       const verb = old && revised(old, t) ? "revised" : !old && t.state === "proposed" ? "proposed" : ACTIVITY[t.state];
       return { id: t.id, title: t.title, verb, state: vstateIn(ix, t), by };
     }),

@@ -71,10 +71,12 @@ async function watchOthers() {
   setTimeout(watchOthers, OTHERS_MS);
 }
 
+const waitingNote = (t) => openQuestion(t) || t.notes[t.notes.length - 1];
+
 // What waits for the human, latest first: agents waiting for a reply in their chat, then work to review. Proposals
 // stay out: plans bring many, often approved much later.
 function waitingIn(b) {
-  const lastAt = (t) => (t.notes.length ? Date.parse(t.notes[t.notes.length - 1].at) || 0 : 0);
+  const lastAt = (t) => Date.parse(waitingNote(t)?.at) || 0;
   const latest = (x, y) => lastAt(y.t) - lastAt(x.t);
   return [
     ...b.tasks.filter(openQuestion).map((t) => ({ t, state: "ask" })).sort(latest),
@@ -123,12 +125,12 @@ function fillInbox(node) {
   if (node.dataset.sig === sig) return;
   node.dataset.sig = sig;
   const row = (b, { t, state }) => {
-    const last = t.notes[t.notes.length - 1], by = String((last && last.by) || "?");
+    const note = waitingNote(t), by = String((note && note.by) || "?");
     return h("button", { type: "button", class: "ib-row", onclick: go(b.name, t.id) },
       h("span", { class: `badge s-${state}` }, LABEL[state]),
       h("span", { class: "ib-main" }, h("span", { class: "ib-title" }, h("span", { class: "cid" }, t.id), " ", t.title),
-        state === "ask" ? h("span", { class: "ib-q" }, questionText(last)) : null,
-        last ? h("span", { class: "ib-sub" }, agentMark(by), state === "ask" ? `${by} · ${ago(last.at)} · reply in its chat` : `${by} · ${ago(last.at)}`) : null));
+        state === "ask" ? h("span", { class: "ib-q" }, questionText(note)) : null,
+        note ? h("span", { class: "ib-sub" }, agentMark(by), state === "ask" ? `${by} · ${ago(note.at)} · reply in its chat` : `${by} · ${ago(note.at)}`) : null));
   };
   const asks = sections.some((s) => s.items.some((x) => x.state === "ask"));
   node.replaceChildren(...compact(
