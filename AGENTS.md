@@ -7,7 +7,11 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | Path | What it is |
 |------|------------|
 | `kanvas.py` | The command people, services and skills run. It only starts `kanvas_board`. Python 3.8+, standard library only |
-| `kanvas_board/` | The board, one module per subject: the file (`board_files.py`, `board_model.py`, `image_files.py`), the commands (`cli.py`, `read_commands.py`, `write_commands.py`), `init` / `import` / `export` (`project_setup.py`, `canvas_import.py`, `snapshot_export.py`), the server (`board_server.py`, `request_handler.py` and what they read: `orca_activity.py`, `git_changes.py`, `agent_events.py`, `engram_proxy.py`, `tailnet.py`), the login service and `open` |
+| `kanvas_board/` | The board, one module per subject. At the top, what everything shares and the entry point: `cli.py`, `installation.py`, `release.py`, `errors.py`, `text_files.py`, `user_state.py` |
+| `kanvas_board/board/` | The board itself: the file (`board_files.py`), its rules (`board_model.py`) and its images (`image_files.py`) |
+| `kanvas_board/commands/` | The commands that read and write the board, and `init` / `import` / `export` (`project_setup.py`, `canvas_import.py`, `snapshot_export.py`) |
+| `kanvas_board/server/` | The server (`board_server.py`, `request_handler.py`), `serve` and `open`, the login service, Tailscale and the Engram proxy |
+| `kanvas_board/activity/` | What agents did: `orca_activity.py`, `git_changes.py`, `agent_events.py` |
 | `kanvas.html` | The whole browser board in one file: CSS, markup and JavaScript. Built from `page/` and committed, so using Kanvas needs no build |
 | `page/` | The sources of `kanvas.html`, split by subject: the markup in `*.html`, the styles in `css/`, the script in `js/` |
 | `build_page.py` | Joins `page/` into `kanvas.html`, in the order listed in its `SOURCES`; `--check` writes nothing and fails if the page is out of date. Python 3.8+, standard library only |
@@ -16,7 +20,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 | `kanvas_dispatch/` | The dispatcher, one module per subject; not part of the `kanvas-board` package. `dispatcher.py` holds the `Dispatcher` class, its state and the pass over the board; each step is a class it inherits, in its own module (`planning.py`, `launching.py`, `run_checks.py` and others) |
 | `kanvas-flow.json` | The dispatcher's settings: parallel limit, retest command, agent and model per role |
 | `tests/test_flow.py`, `tests/stub_orca.py`, `tests/stub_gh.py` | Dispatcher tests, with a fake runner, stand-in `orca` and `gh` programs and a bare repository as the remote; they start no real agent and reach no network |
-| `tests/test_lint.py` | The lint step: no command or link that gets `kanvas-board` from PyPI, the original project only credited in the README, no flag that weakens the browser, no comments in the dispatcher's files, the page build and the test runner, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), no module over 800 lines, sibling modules imported as modules, no two files told apart by their absolute paths in the two packages, and a `kanvas.html` that matches its sources, each at most 800 lines, each script parsing on its own |
+| `tests/test_lint.py` | The lint step: no command or link that gets `kanvas-board` from PyPI, the original project only credited in the README, no flag that weakens the browser, no comments in the dispatcher's files, the page build and the test runner, one place that looks up the shown card, no git range built inline in the dispatcher (`revision_range` refuses an empty end), no module over 800 lines (subfolders included), sibling modules imported as modules, no two files told apart by their absolute paths in the two packages, and a `kanvas.html` that matches its sources, each at most 800 lines, each script parsing on its own |
 | `tests/test_page.py` | Tests for `build_page.py`, on a copy of the sources |
 | `examples/sample.json` | Demo board, also used by the tests |
 | `examples/drone.json` | The board in the README, its screenshots and the skill's examples |
@@ -44,6 +48,7 @@ Kanvas is a task board shared by humans and AI agents. This file is for agents a
 - **No comments** in `kanvas_flow.py`, `kanvas_dispatch/`, `build_page.py` and `run_tests.py`, or in `test_flow.py`, `stub_orca.py`, `stub_gh.py`, `test_lint.py`, `test_modules.py` and `test_page.py` under `tests/`; only shebangs, license headers and lint directives.
 - **The dispatcher never runs an agent in the main clone**, and never deletes a worktree that holds changes.
 - **Role prompts are global skills**, `kanvas-<role>/SKILL.md` in `~/.agents/skills`: keep no copy in the repository. Tests use temporary skill folders, never the real one.
+- **A new module goes in the subfolder of its subject.** `installation.py` stays at the top of `kanvas_board/`, because it finds the other files from its own path.
 - **Import a sibling module, not its names** (`from kanvas_board.board import board_files`, then `board_files.mutate`), except exception classes. A test patches a name in the module that owns it, and a copied name would not see the patch.
 - **Scripts, not modules, run Kanvas by path.** The login service, the dispatcher's `_exec` child and its `kanvas.py` calls name `kanvas.py`, `kanvas_flow.py` or the installed command.
 - **A project's copy adds no file.** `kanvas.py` turns bytecode caching off before it imports `kanvas_board`.
