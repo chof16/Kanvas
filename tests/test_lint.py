@@ -4,19 +4,26 @@ import glob
 import io
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tokenize
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import build_page
+
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
-COMMENT_FREE_TESTS = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
-                      "tests/test_modules.py")
+COMMENT_FREE_FILES = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
+                      "tests/test_modules.py", "tests/test_page.py", "build_page.py", "run_tests.py")
 PACKAGES = ("kanvas_board", "kanvas_dispatch")
 MODULE_LINES = 800
 DOCUMENTATION = (".md", ".rst", ".txt")
 BOARD_FILE = "kanvas.json"
 PAGE = "kanvas.html"
+LONGEST_PAGE_SOURCE = 800
 CARD_LOOKUP = "#kanban .kcard[data-id="
 CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
@@ -214,7 +221,7 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertEqual(found, [], "call shownCard(id): it knows which views have cards")
 
     def test_the_dispatcher_files_have_no_comments(self):
-        found = found_comments(dispatcher_files() + list(COMMENT_FREE_TESTS), read)
+        found = found_comments(dispatcher_files() + list(COMMENT_FREE_FILES), read)
         self.assertEqual(found, [], "name things so the code explains itself")
 
     def test_the_dispatcher_builds_no_git_range_inline(self):
@@ -235,6 +242,29 @@ class RepositoryLintTests(unittest.TestCase):
         found = [f"{name}:{number}: {target}" for name, source in sources.items()
                  for number, target in names_imported_from_siblings(source, modules, exceptions)]
         self.assertEqual(found, [], "import the module: a test's patch does not reach a name imported from it")
+
+
+class PageSourceLintTests(unittest.TestCase):
+    def test_the_page_is_what_the_build_script_makes_of_its_sources(self):
+        check = subprocess.run([sys.executable, os.path.join(ROOT, "build_page.py"), "--check"], capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stderr.decode("utf-8", "replace"))
+        self.assertEqual(build_page.build(), build_page.build())
+
+    def test_no_page_source_is_too_long(self):
+        lengths = {name: len(read(f"page/{name}").splitlines()) for name in build_page.SOURCES}
+        long = [f"page/{name}: {length} lines" for name, length in lengths.items() if length > LONGEST_PAGE_SOURCE]
+        self.assertEqual(long, [], f"split sources longer than {LONGEST_PAGE_SOURCE} lines by subject")
+
+    def test_each_script_source_parses_on_its_own(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        scripts = [name for name in build_page.SOURCES if name.endswith(".js")]
+        self.assertTrue(scripts)
+        for name in scripts:
+            with self.subTest(name):
+                check = subprocess.run([node, "--check", os.path.join(ROOT, "page", name)], capture_output=True)
+                self.assertEqual(check.returncode, 0, check.stderr.decode("utf-8", "replace"))
 
 
 if __name__ == "__main__":

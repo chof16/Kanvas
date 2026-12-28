@@ -1,0 +1,80 @@
+</style>
+</head>
+<body>
+<script>
+  try {
+    const p = JSON.parse(localStorage.getItem("kanvas:prefs") || "{}");
+    document.documentElement.dataset.theme = p.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  } catch (e) { document.documentElement.dataset.theme = "light"; }
+</script>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><path d="M19 14V50M46 14L28 32L46 50" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M37.5 13H47V22.5ZM37.5 51H47V41.5Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/></svg>
+    <span id="title-slot"></span>
+    <span id="sync" class="sync" role="status"><span class="dot"></span><span class="label"></span></span>
+    <span class="meter" id="meter" role="img"><span class="progress" id="progress" aria-hidden="true"></span><b id="meter-pct"></b></span>
+    <button id="download" data-icon="download" data-tip="Download kanvas.json" aria-label="Save" hidden><span class="lbl">Save</span></button>
+  </div>
+  <div class="chips track" id="chips" role="group" aria-label="Filter by state"></div>
+  <button id="group-filter" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+  <button id="hide-done" class="icon-btn" data-key="H" aria-pressed="false"></button>
+  <button id="filter" class="icon-btn" data-icon="filter" aria-haspopup="dialog" aria-expanded="false" aria-label="Filters"></button>
+  <button id="yolo-chip" class="yolo-chip" hidden></button>
+  <div class="spacer"></div>
+  <div class="tools">
+    <label class="search"><span class="sicon" data-icon="search"></span><input id="search" type="search" placeholder="Filter tasks" aria-label="Filter tasks" autocomplete="off"><kbd>/</kbd></label>
+    <div class="seg track" role="group" aria-label="View">
+      <button id="view-graph" data-icon="graph" data-tip="Dependency graph" data-key="G" aria-label="Graph"><span class="lbl">Graph</span></button>
+      <button id="view-board" data-icon="columns" data-tip="Board by state" data-key="B" aria-label="Board"><span class="lbl">Board</span></button>
+      <button id="view-agents" data-icon="agents" data-tip="Agents running now" aria-label="Agents" hidden><span class="lbl">Agents</span></button>
+    </div>
+    <button id="display" data-icon="sliders" data-tip="Direction, card order, finished tasks and theme" aria-haspopup="dialog" aria-expanded="false" aria-label="Display options"><span class="lbl">Display</span></button>
+    <button id="inbox" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+  </div>
+  <div class="tools edit-only">
+    <button id="undo" class="ghost icon-btn" data-icon="undo" data-tip="Nothing to undo" data-key="Ctrl+Z" aria-label="Undo" disabled></button>
+    <button id="redo" class="ghost icon-btn" data-icon="redo" data-tip="Nothing to redo" data-key="Ctrl+Shift+Z" aria-label="Redo" disabled></button>
+    <button id="new-task" class="primary" data-icon="plus" data-tip="New task" data-key="N" aria-label="New task"><span class="lbl">New task</span></button>
+  </div>
+  <button id="help" class="ghost icon-btn" data-icon="help" data-tip="Keyboard shortcuts" data-key="?" aria-label="Keyboard shortcuts"></button>
+</header>
+<div id="problems" class="banner" hidden></div>
+<div id="lost" class="banner error" role="alert" hidden></div>
+<main>
+  <aside id="panel" hidden aria-label="Task details" tabindex="-1"></aside>
+  <section class="view" id="graph-view">
+    <div id="viewport">
+      <div id="world">
+        <div id="lanes"></div>
+        <svg id="edges">
+          <defs>
+            <marker id="m-met" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="m-met" d="M0 0L10 5L0 10z"/></marker>
+            <marker id="m-open" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="m-open" d="M0 0L10 5L0 10z"/></marker>
+            <marker id="m-hl" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="m-hl" d="M0 0L10 5L0 10z"/></marker>
+            <marker id="m-live" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path class="m-live" d="M0 0L10 5L0 10z"/></marker>
+            <marker id="m-yolo" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path class="m-yolo" d="M0 0L10 5L0 10z"/></marker>
+          </defs>
+          <g id="edge-layer"></g>
+          <g id="edge-hits"></g>
+        </svg>
+        <div id="cards" role="listbox" aria-label="Tasks"></div>
+        <div id="drop-line" hidden></div>
+      </div>
+    </div>
+    <div class="zoombar">
+      <label class="spread" data-tip="Spacing between dependency levels" data-key="[ ]"><input id="spread" type="range" min="30" max="500" step="10" aria-label="Spacing between dependency levels"></label>
+      <button id="zoom-fill" data-icon="fill" data-tip="Fill the screen: set the spacing and zoom so the whole graph is as large as fits" aria-label="Fill the screen"></button>
+      <span class="zsep"></span>
+      <button id="zoom-out" data-icon="minus" data-tip="Zoom out" data-key="−" aria-label="Zoom out"></button>
+      <button id="zoom-pct" class="pct" data-tip="Zoom to 100%" aria-label="Zoom to 100%">100%</button>
+      <button id="zoom-in" data-icon="plus" data-tip="Zoom in" data-key="+" aria-label="Zoom in"></button>
+      <span class="zsep"></span>
+      <button id="zoom-fit" data-icon="fit" data-tip="Fit to screen" data-key="F" aria-label="Fit to screen"></button>
+    </div>
+    <div class="empty" id="graph-empty" hidden></div>
+  </section>
+  <section class="view" id="board-view" hidden><nav id="col-tabs" class="track" aria-label="Columns"></nav><div id="kanban"></div></section>
+  <section class="view" id="agents-view" hidden aria-label="Agents"><div id="agents"></div></section>
+</main>
+<div id="welcome" hidden></div>
+<div id="toasts" aria-live="polite"></div>
