@@ -129,7 +129,8 @@ function approveJoining(b, before) {
 }
 
 // The note in which the agent working on `t` asked the human something in its chat, while it waits. The next note,
-// from anyone, ends the wait, and so does the task leaving doing (mirrors open_question in kanvas.py).
+// from anyone, ends the wait unless it is a status, and so does the task leaving doing (mirrors open_question in
+// board_model.py).
 const QUESTION = "Question:";
 const WAITING = "Waiting:";
 const isStatus = (n) => n.by !== "human" && String(n.text || "").startsWith(WAITING);
@@ -152,7 +153,8 @@ function worker(t) {
 }
 
 // The note in which the human asked for changes to a proposal, until an agent answers it: a note from an agent after
-// it answers it, and so does the task leaving proposed (mirrors change_request in kanvas.py).
+// it answers it unless it is a status, and so does the task leaving proposed (mirrors change_request in
+// board_model.py).
 const CHANGES = "Changes requested:";
 function changeRequest(t) {
   if (t.state !== "proposed") return null;

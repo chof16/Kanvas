@@ -398,7 +398,7 @@ function nowCard(t, vs, ro, note) {
       : note ? h("div", { class: "now-body md", html: markdown(q ? questionText(q) : cr ? changesText(cr) : note.text || ""), ondblclick: ro ? null : () => editNote(t, note) })
       : body ? h("div", { class: "now-body md" }, body) : null,
     q && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Reply in ${by}'s chat. This clears when ${by} carries on.`), gone) : null,
-    cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request.`)) : null,
+    cr && !editing ? h("div", { class: "now-hint" }, h("span", {}, `Waiting for ${author} to revise it. The next note from an agent clears the request, unless it starts with "${WAITING}".`)) : null,
     mine && !q && !ro && !editing ? h("div", { class: "now-hint" }, h("span", {}, "You started it. An agent you tell to ", say(), " takes it over.")) : null,
     yolo,
     moves.length || ya ? h("div", { class: "now-actions" },

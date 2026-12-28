@@ -21,7 +21,8 @@ workflow:  proposed -> todo -> doing -> review -> done
   Humans approve proposals and mark work done in the board (`serve`).
   A todo task with unfinished dependencies shows as blocked.
   An agent that needs the human's reply in the conversation runs `ask`
-  first, so the board shows the task waiting for them until the next note.
+  first, so the board shows the task waiting for them until the next note
+  that does not start with "Waiting:".
   YOLO on a task: turning it on approves it and everything it depends on;
   finishing them marks them done, and the YOLO task itself goes to review.
   A proposal linked into the chain later still needs a human's approval.
@@ -93,7 +94,7 @@ def build_parser():
     p.add_argument("-m", "--message", help="optional text for the note, above the images")
     text_sources(p, "note text")
     p = add("ask", write_commands.cmd_ask, "show the human that you wait for their reply to a question in the conversation; "
-                            "the next note ends the wait")
+                            "the next note ends the wait, unless it starts with \"Waiting:\"")
     p.add_argument("id")
     p.add_argument("text", nargs="?", help="the question, as you ask it in the conversation")
     text_sources(p, "question")

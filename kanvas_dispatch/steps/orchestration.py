@@ -16,6 +16,8 @@ BACK_NOTE = f"{board_model.WAITING} over. Kanvas Flow reaches its Orchestrator a
 SILENT = "Orca does not answer"
 FAILURES_BEFORE_DOWN = 2
 NOTE_LIMIT = 1000
+REMIND_AFTER_SECONDS = 900
+MOST_REMINDER_DOUBLINGS = 3
 
 
 class Orchestration:
@@ -230,6 +232,27 @@ class Orchestration:
                     found.append((key, task["id"], f"{task['id']}: the human wrote: {text}"))
         return found
 
+    def asks_the_human(self, task_id):
+        notes = [note for note in self.notes(task_id) if not board_model.is_status(note)]
+        return bool(notes) and notes[-1].get("by") != "human" and str(notes[-1].get("text", "")).startswith(board_model.QUESTION)
+
+    def reminders(self, waiting):
+        if self.store.row("SELECT 1 FROM runs WHERE state IN ('starting', 'running')"):
+            return []
+        last_end = self.store.row("SELECT MAX(ended) AS at FROM runs")["at"] or 0
+        quiet_since = max(last_end, self.orchestrator()["started"] or 0)
+        found = []
+        for task_id, role, key in waiting:
+            sent = self.store.row("SELECT COUNT(*) AS n, MAX(at) AS at FROM notices WHERE key = ? OR instr(key, ?) = 1",
+                                  key, f"again:{key}:")
+            if not sent["n"] or self.asks_the_human(task_id):
+                continue
+            pause = REMIND_AFTER_SECONDS * 2 ** min(sent["n"] - 1, MOST_REMINDER_DOUBLINGS)
+            if self.clock() - max(sent["at"], quiet_since) >= pause:
+                found.append((f"again:{key}:{sent['n']}", task_id,
+                              f"{self.waiting_line(task_id, role)} (reminder: no agent runs, check again whether it can start)"))
+        return found
+
     def notify(self, waiting):
         if not self.host:
             return
@@ -242,7 +265,7 @@ class Orchestration:
             return
         if state["ready"]:
             self.say_back()
-        news = self.news(waiting)
+        news = self.news(waiting) + self.reminders(waiting)
         if not news:
             return
         subject = f"Kanvas: {', '.join(sorted({task_id for _, task_id, _ in news}))}"
