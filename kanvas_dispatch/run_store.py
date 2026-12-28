@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS scratch (run_key TEXT PRIMARY KEY, task_id TEXT NOT N
 CREATE TABLE IF NOT EXISTS orchestrator (
     id INTEGER PRIMARY KEY CHECK (id = 1), run_id TEXT, sender TEXT, cwd TEXT, handle TEXT, problem TEXT,
     started REAL NOT NULL DEFAULT 0, tried REAL NOT NULL DEFAULT 0, ready INTEGER NOT NULL DEFAULT 0,
+    silent REAL, told TEXT,
     failures INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, retire INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO orchestrator (id) VALUES (1);
@@ -44,6 +45,8 @@ class Store:
             self.write("UPDATE tasks SET pr = 'before'")
         if "result_seen" not in [column["name"] for column in self.rows("PRAGMA table_info(runs)")]:
             self.write("ALTER TABLE runs ADD COLUMN result_seen REAL")
+        if "question" not in [column["name"] for column in self.rows("PRAGMA table_info(runs)")]:
+            self.write("ALTER TABLE runs ADD COLUMN question INTEGER")
 
     @contextmanager
     def atomic(self):

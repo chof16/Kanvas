@@ -6,6 +6,8 @@ from kanvas_dispatch.flow_errors import FlowError
 
 FETCH_SECONDS = 300
 FINISHED_PULL_REQUEST = ("off", "opened", "skipped", "before")
+DISPOSABLE = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules"}
+NAMED_IN_NOTE = 5
 
 
 class MergedCleanup:
@@ -18,9 +20,15 @@ class MergedCleanup:
         path, branch, base = row["worktree"], row["branch"], self.config["base_branch"]
         if not self.merged(branch):
             return
-        if (git_commands.git(path, "status", "--porcelain", "--untracked-files=all")
+        changes = git_commands.git(path, "status", "--porcelain", "--untracked-files=all", "--ignored").splitlines()
+        if (any(not line.startswith("!! ") for line in changes)
                 or git_commands.git(path, "rev-parse", "--abbrev-ref", "HEAD") != branch):
             return self.keep_worktree(task_id, "it has uncommitted files or another branch checked out")
+        ignored = [line[3:] for line in changes if not DISPOSABLE.intersection(line[3:].strip('"').split("/"))]
+        if ignored:
+            more = f" and {len(ignored) - NAMED_IN_NOTE} more" if len(ignored) > NAMED_IN_NOTE else ""
+            return self.keep_worktree(task_id, "removing it would delete ignored files: "
+                                               f"{', '.join(ignored[:NAMED_IN_NOTE])}{more}")
         if self.workspaces.busy(path):
             return self.keep_worktree(task_id, "an agent in it is still working, or Orca could not say")
         try:

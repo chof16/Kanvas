@@ -331,7 +331,7 @@ class UnitTests(unittest.TestCase):
                 "projection": {"liveness": {"verdict": liveness}, "stage": {"activity": activity}}}
 
         for expected, settled, show in (
-                ("running", False, ("ready",)), ("idle", False, ("ready", "idle")),
+                ("running", False, ("ready",)), ("idle", False, ("ready", "idle")), ("idle", False, ("ready", "done")),
                 ("waiting", False, ("ready", "idle", "live", {"kind": "permission"})),
                 ("unknown", False, ("ready", "working", "unverifiable")),
                 ("exited", False, ("ready", "working", "exited")), ("exited", False, ("stopped",)),

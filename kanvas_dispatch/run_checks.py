@@ -3,7 +3,7 @@ import os
 import time
 
 from kanvas_board import board_model, text_files
-from kanvas_dispatch import flow_settings, launching
+from kanvas_dispatch import launching
 from kanvas_dispatch.flow_errors import FlowError
 
 
@@ -87,9 +87,8 @@ class RunChecks:
         return True
 
     def asked_by_orchestrator(self, run):
-        task = self.board_task(run["task_id"])
-        question = task and board_model.open_question(task)
-        return bool(question and str(question.get("by") or "").endswith(f"-{flow_settings.ORCHESTRATOR}"))
+        asked = run["question"]
+        return asked is not None and not any(n.get("by") == "human" for n in self.notes(run["task_id"])[asked:])
 
     def pause(self, run):
         self.store.update("runs", run["key"], idle_since=None)

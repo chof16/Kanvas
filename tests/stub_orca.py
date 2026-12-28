@@ -119,7 +119,7 @@ def orchestration(command, args):
             return {"worker": {"state": worker_state(worker)},
                     "observation": {"agentWait": {"kind": "permission"} if waiting else None},
                     "projection": {"liveness": {"verdict": "live" if alive(worker) else "exited"},
-                                   "stage": {"activity": "working" if alive(worker) else "idle"}}}, None
+                                   "stage": {"activity": "working" if alive(worker) else "done"}}}, None
         if command == "worker-read":
             with open(worker["log"], encoding="utf-8") as f:
                 return {"transcript": {"messages": [{"role": "assistant", "blocks": [{"text": f.read()}]}]}}, None
@@ -210,7 +210,7 @@ def agent(prompt_path, log, name):
     task = re.search(r"^- Task: (\S+?),", prompt, re.M).group(1)
     cwd = re.search(r"^- Folder: (.*)$", prompt, re.M).group(1)
     result = re.search(r"rename it to:\n\n    (.*)$", prompt, re.M).group(1)
-    kanvas = shlex.split(re.search(rf"^    (.*) show {task}$", prompt, re.M).group(1))
+    kanvas = shlex.split(re.search(rf'^    (.*) note {task} "\.\.\."$', prompt, re.M).group(1))
     model = re.search(r"--as (\S+)", " ".join(kanvas)).group(1)
     record(f"start {task} {role} {name} {model} {os.getpid()}")
     time.sleep(scenario().get("seconds", {}).get(role, 0))

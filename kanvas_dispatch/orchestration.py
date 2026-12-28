@@ -10,6 +10,8 @@ from kanvas_dispatch.flow_errors import FlowError, Refused
 BRIEF_FILE = "brief.md"
 LOG_NAME = "orchestrator"
 DOWN_NOTE = "Waiting: Kanvas Flow cannot reach its Orchestrator, so nothing new starts."
+BACK_NOTE = "Kanvas Flow reaches its Orchestrator again."
+SILENT = "Orca does not answer"
 FAILURES_BEFORE_DOWN = 2
 NOTE_LIMIT = 1000
 
@@ -29,7 +31,7 @@ class Orchestration:
         return self.orchestrator()["handle"]
 
     def orchestrator_ready(self):
-        self.set_orchestrator(ready=1, failures=0, down=0, problem=None)
+        self.set_orchestrator(ready=1, failures=0, down=0, problem=None, told=None)
 
     def retire_orchestrator(self):
         self.set_orchestrator(retire=1)
@@ -56,18 +58,21 @@ class Orchestration:
         state = self.orchestrator()
         if state["handle"] and not state["retire"]:
             alive = self.host.alive(state["cwd"], state["handle"])
+            if alive is None:
+                return self.orchestrator_silent(state)
+            if state["silent"] is not None:
+                self.set_orchestrator(silent=None)
             if alive:
                 if state["ready"] and state["failures"]:
                     self.set_orchestrator(failures=0, problem=None)
                 if state["down"]:
                     self.set_orchestrator(down=0)
                 return
-            if alive is None:
-                return self.orchestrator_failed("Orca does not answer", lost=False)
             if self.clock() - state["started"] < self.config["start_grace_seconds"]:
                 return
             self.event(LOG_NAME, "chat ended")
             if not state["ready"]:
+                self.forget_told(json.loads(state["told"] or "[]"))
                 return self.orchestrator_failed("its chat ended before it took over")
             self.set_orchestrator(handle=None)
             state = self.orchestrator()
@@ -75,11 +80,17 @@ class Orchestration:
             return
         self.start_orchestrator()
 
-    def orchestrator_failed(self, problem, lost=True):
+    def orchestrator_silent(self, state):
+        since = self.clock() if state["silent"] is None else state["silent"]
+        values = {"silent": since}
+        if self.clock() - since >= self.config["start_grace_seconds"]:
+            values.update(down=1, problem=SILENT)
+        self.set_orchestrator(**values)
+        self.event(LOG_NAME, "failed", SILENT, once=True)
+
+    def orchestrator_failed(self, problem):
         failures = self.orchestrator()["failures"] + 1
-        values = {"failures": failures, "problem": problem[:500], "tried": self.clock()}
-        if lost:
-            values["handle"] = None
+        values = {"failures": failures, "problem": problem[:500], "tried": self.clock(), "handle": None}
         if failures >= FAILURES_BEFORE_DOWN:
             values["down"] = 1
         self.set_orchestrator(**values)
@@ -120,7 +131,8 @@ class Orchestration:
             handle = self.host.start_orchestrator(cwd, settings["agent"], settings["model"], settings["effort"], prompt)
         except (FlowError, OSError) as e:
             return self.orchestrator_failed(str(e))
-        self.set_orchestrator(handle=handle, started=self.clock(), tried=self.clock(), retire=0, down=0)
+        self.set_orchestrator(handle=handle, started=self.clock(), tried=self.clock(), retire=0, down=0, silent=None,
+                              told=json.dumps([key for key, _, _ in told]))
         self.remember(told)
         self.event(LOG_NAME, "started")
 
@@ -161,7 +173,7 @@ class Orchestration:
                  "- Rewrite your brief after each decision.",
                  "", "## Your brief", "", self.read_brief() or "(none yet)",
                  "", "## Waiting for you now", ""]
-        lines += [f"- {line}" for _, _, line in news] + [f"- {task_id} waits for the {role}"
+        lines += [f"- {line}" for _, _, line in news] + [f"- {self.waiting_line(task_id, role)}"
                                                           for task_id, role, key in waiting if self.told(key)]
         if not waiting and not news:
             lines.append("- Nothing. Messages reach you as work arrives.")
@@ -176,11 +188,26 @@ class Orchestration:
                 self.store.write("INSERT OR IGNORE INTO notices (key, task_id, at) VALUES (?, ?, ?)",
                                  key, task_id, self.clock())
 
+    def forget_told(self, keys):
+        with self.store.atomic():
+            for key in keys:
+                self.store.write("DELETE FROM notices WHERE key = ?", key)
+
+    def waiting_line(self, task_id, role):
+        row = self.store.task(task_id)
+        line = f"{task_id} waits for the {role}: {self.board_task(task_id)['title']}"
+        if row and row["feedback"]:
+            line += f". To fix first: {' '.join(row['feedback'].split())[:NOTE_LIMIT]}"
+        return line
+
+    def wrote_on(self, task_id):
+        return any(n.get("by") == self.orchestrator_name() for n in self.notes(task_id))
+
     def news(self, waiting):
         found = []
         for task_id, role, key in waiting:
             if not self.told(key):
-                found.append((key, task_id, f"{task_id} waits for the {role}: {self.board_task(task_id)['title']}"))
+                found.append((key, task_id, self.waiting_line(task_id, role)))
         for task in self.board["tasks"] if waiting else []:
             row = self.store.task(task["id"])
             if not row or row["stage"] not in ("ready", "needs_human"):
@@ -190,8 +217,10 @@ class Orchestration:
             if not self.told(key):
                 stopped = "is ready" if row["stage"] == "ready" else "stopped for the human"
                 found.append((key, task["id"], f"{task['id']} {stopped}: what you held for it may start now"))
+        launchable = {task_id for task_id, _, _ in waiting}
         for task in self.board["tasks"]:
-            if task["state"] == "done" or not (task["state"] == "proposed" or self.store.task(task["id"])):
+            if task["state"] == "done" or not (task["state"] == "proposed" or task["id"] in launchable
+                                               or self.store.task(task["id"]) or self.wrote_on(task["id"])):
                 continue
             for index, note in enumerate(task.get("notes") or []):
                 key = f"note:{task['id']}:{task.get('at') or ''}:{index}:{note.get('at')}"
@@ -210,14 +239,20 @@ class Orchestration:
             return
         if not state["handle"] or state["retire"]:
             return
+        if state["ready"]:
+            self.say_back()
         news = self.news(waiting)
         if not news:
             return
         subject = f"Kanvas: {', '.join(sorted({task_id for _, task_id, _ in news}))}"
         try:
             sender = self.host.sender(state["cwd"], state["sender"])
-            if sender != state["sender"]:
-                self.set_orchestrator(sender=sender)
+        except FlowError as e:
+            self.event(LOG_NAME, "message not sent", str(e), once=True)
+            return
+        if sender != state["sender"]:
+            self.set_orchestrator(sender=sender)
+        try:
             warnings = self.host.send(sender, state["run_id"], subject, "\n".join(line for _, _, line in news))
         except Refused as e:
             self.event(LOG_NAME, "message refused", str(e), once=True)
@@ -235,18 +270,46 @@ class Orchestration:
         if not any(n.get("text") == text for n in self.notes(task_id)):
             self.cli("note", task_id, text=text, by=self.orchestrator_name())
 
+    def record_wait(self, task_id, reason):
+        runs = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ?", task_id)["n"]
+        replies = sum(1 for n in self.notes(task_id) if n.get("by") == "human")
+        key = f"wait:{task_id}:{self.board_task(task_id).get('at') or ''}:{runs}:{replies}"
+        if self.told(key):
+            return False
+        self.orchestrator_note(task_id, f"Waiting: {reason}")
+        self.remember([(key, task_id, reason)])
+        return True
+
+    def since_reply(self, task_id):
+        notes = self.notes(task_id)
+        replied = max((index for index, note in enumerate(notes) if note.get("by") == "human"), default=-1)
+        return notes[replied + 1:]
+
     def orchestrator_question(self, task_id, text):
-        if self.board_task(task_id)["state"] != "doing":
-            return self.orchestrator_note(task_id, f"{board_model.QUESTION} {text}")
-        asked = board_model.open_question(self.board_task(task_id))
-        if not asked or board_model.question_text(asked) != text.strip():
-            self.cli("ask", task_id, text=text, by=self.orchestrator_name())
+        text = text.strip()
+        if text.startswith(board_model.QUESTION):
+            text = text[len(board_model.QUESTION):].strip()
+        question = f"{board_model.QUESTION} {text}"
+        if not any(n.get("text") == question for n in self.since_reply(task_id)):
+            command = "ask" if self.board_task(task_id)["state"] == "doing" else "note"
+            self.cli(command, task_id, text=question, by=self.orchestrator_name())
+        run = self.store.active_run(task_id)
+        if run:
+            self.store.update("runs", run["key"], question=len(self.notes(task_id)))
+
+    def last_reach_note(self, task_id):
+        texts = (str(n.get("text", "")) for n in reversed(self.notes(task_id)))
+        return next((text for text in texts if text.startswith((DOWN_NOTE, BACK_NOTE))), "")
 
     def say_down(self, task_id, problem):
         task = self.board_task(task_id)
-        if task and task["state"] != "done" and not any(str(n.get("text", "")).startswith(DOWN_NOTE)
-                                                        for n in self.notes(task_id)):
+        if task and task["state"] != "done" and not self.last_reach_note(task_id).startswith(DOWN_NOTE):
             self.cli("note", task_id, text=f"{DOWN_NOTE} Agents already running go on. ({problem})")
+
+    def say_back(self):
+        for task in list(self.board["tasks"]):
+            if task["state"] != "done" and self.last_reach_note(task["id"]).startswith(DOWN_NOTE):
+                self.cli("note", task["id"], text=BACK_NOTE)
 
 
 def turn_off_suggestions(folder):

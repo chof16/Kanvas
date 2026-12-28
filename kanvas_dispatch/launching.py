@@ -72,8 +72,9 @@ class Launching:
             lines.append(f"- Branch: {row['branch']}, started from {self.config['base_branch']}")
         if role == "retest":
             lines.append("- This is the retest after Simplifier: run the tests and report. Change nothing.")
+        description = task.get("desc") or "(none)"
         lines += ["- Everything you need is here and on the board. Do not depend on a memory or chat service.",
-                  "", "Description:", "", (task.get("desc") or "(none)")[:6000]]
+                  "", "Description:", "", description if name == "reviewer" else description[:6000]]
         checks = checklists.checklist(task.get("desc", "")) if role in ("coder", "reviewer", "simplifier") else []
         if checks:
             lines += ["", "Approved tests and flows, by ID:", ""] + [f"- {key}: {item}" for key, item in checks]
@@ -88,8 +89,13 @@ class Launching:
             lines += ["", "## From the Orchestrator", "", instructions[:4000]]
         lines += self.reading_lines(settings["reader"], settings["agent"])
         lines += ["", "## Rules that always apply", "", f"- {ROLE_RULES[name]}"]
-        lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", "",
-                  f"    {command} show {task_id}", f'    {command} note {task_id} "..."']
+        lines += ["", "## Board", "", "Use exactly this command and this board, never another copy of the board.", ""]
+        if name == "reviewer":
+            lines += ["Do not run `show`: it prints notes that are not for the Reviewer. The task, its lists and its "
+                      "notes are above.", ""]
+        else:
+            lines.append(f"    {command} show {task_id}")
+        lines.append(f'    {command} note {task_id} "..."')
         if role == "planner":
             lines += [f'    {command} edit {task_id} --file DESCRIPTION.md -m "What changed"',
                       f'    {command} propose GROUP "Title" --file DESCRIPTION.md', "",

@@ -23,6 +23,7 @@ class FakeHost:
     def __init__(self):
         self.runs, self.started, self.sent, self.closed, self.warnings = [], [], [], [], []
         self.open, self.error, self.down, self.closes = {}, None, False, True
+        self.no_sender = False
 
     def answering(self):
         if self.down:
@@ -37,6 +38,8 @@ class FakeHost:
 
     def sender(self, cwd, known):
         self.answering()
+        if self.no_sender:
+            raise flow_errors.FlowError("orca terminal create gave no answer")
         return known or "sender-1"
 
     def has_run(self, run_id):
@@ -174,9 +177,9 @@ class LaunchTests(OrchestratorCase):
         self.assertEqual([tid for tid, _, _ in d.waiting()], ids)
         for tid in ids[:5]:
             self.launch(d, tid, "coder")
-        for _ in range(2):
-            d.reload()
-            d.orchestrator_note("DV-06", "Waiting: it changes the same files as DV-01")
+        d.reload()
+        self.assertTrue(d.record_wait("DV-06", "it changes the same files as DV-01"))
+        self.assertFalse(d.record_wait("DV-06", "DV-01 still holds those files"))
         d.tick()
         self.assertEqual([s.task_id for s in self.runner.started], ids[:5])
         self.assertEqual(self.notes("DV-06"), ["Waiting: it changes the same files as DV-01"])
@@ -205,8 +208,9 @@ class LaunchTests(OrchestratorCase):
         self.launch(d, "DV-01", "reviewer")
         reviewer = self.spec("DV-01")
         self.assertEqual((reviewer.role, reviewer.model), ("reviewer", SONNET))
-        for leak in ("Reuse the parser", "cut corners", "From the Orchestrator"):
+        for leak in ("Reuse the parser", "cut corners", "From the Orchestrator", "show DV-01"):
             self.assertNotIn(leak, reviewer.prompt)
+        self.assertIn("show DV-01", coder.prompt)
         self.assertIn("T1: adds two numbers", reviewer.prompt)
 
     def test_t7_it_cannot_get_round_max_loops_review_or_retest(self):
@@ -276,6 +280,83 @@ class OrchestratorTests(OrchestratorCase):
         d.tick()
         d.tick()
         self.assertEqual((self.host.sent, len(self.host.started)), (said, 1))
+
+    def test_t3_a_reply_reaches_it_for_a_task_that_never_started(self):
+        self.put(self.ready("DV-01"))
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+        d.reload()
+        d.orchestrator_question("DV-01", "Integers or decimals?")
+        self.human("DV-01", note="Integers")
+        d.tick()
+        d.tick()
+        self.assertEqual(self.host.heard("DV-01: the human wrote: Integers"), 1)
+
+    def test_t3_a_message_orca_never_got_is_sent_later(self):
+        self.put()
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+        self.host.no_sender = True
+        self.put(self.ready("DV-01"))
+        d.tick()
+        self.assertEqual(self.host.heard("DV-01 waits for the coder"), 0)
+        self.host.no_sender = False
+        d.tick()
+        d.tick()
+        self.assertEqual(self.host.heard("DV-01 waits for the coder"), 1)
+
+    def test_t3_a_reply_in_a_chat_that_never_took_over_is_told_again(self):
+        self.put(task("DV-01", "proposed", "DV", desc="An idea", notes=[{"by": "human", "text": "Keep it small"}]))
+        d = self.flow()
+        d.tick()
+        self.assertIn("Keep it small", self.host.started[0]["prompt"])
+        self.host.open.clear()
+        for _ in range(3):
+            d.tick()
+        self.assertIn("Keep it small", self.host.started[1]["prompt"].split("## Waiting for you now")[1])
+        d.orchestrator_ready()
+        self.host.open.clear()
+        d.tick()
+        self.assertNotIn("Keep it small", self.host.started[2]["prompt"].split("## Waiting for you now")[1])
+
+    def test_t3_a_task_sent_back_is_told_with_the_reason(self):
+        self.put(self.ready("DV-01"))
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+        self.launch(d, "DV-01", "coder")
+        self.finish(d, "DV-01", "fail", summary="The compiler\nis missing")
+        self.assertEqual(self.host.heard("To fix first: coder: The compiler is missing"), 1)
+
+    def test_f4_a_product_question_pauses_whichever_role_asked(self):
+        self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
+        d = self.flow()
+        d.tick()
+        self.launch(d, "DV-01", "coder")
+        self.finish(d, "DV-01")
+        self.launch(d, "DV-01", "reviewer")
+        self.launch(d, "DV-02", "planner")
+        for tid, state in (("DV-01", "review"), ("DV-02", "proposed")):
+            d.reload()
+            d.orchestrator_question(tid, "Integers or decimals?")
+            d.orchestrator_question(tid, "Integers or decimals?")
+            self.assertEqual((self.get(tid)["state"], self.notes(tid).count("Question: Integers or decimals?")),
+                             (state, 1))
+        self.runner.states = {f"fake-{n}": "idle" for n in range(1, 4)}
+        d.tick()
+        self.now += 500
+        d.tick()
+        for tid, role in (("DV-01", "reviewer"), ("DV-02", "planner")):
+            self.assertEqual(d.store.active_run(tid)["role"], role)
+        self.assertEqual(self.loops(d, "DV-01"), 0)
+        self.human("DV-01", note="Integers")
+        d.tick()
+        self.now += 101
+        d.tick()
+        self.assertIsNone(d.store.active_run("DV-01"))
+        self.assertIsNotNone(d.store.active_run("DV-02"))
 
     def test_t6_a_new_chat_takes_over_the_same_run_with_the_brief(self):
         self.put()
@@ -364,6 +445,29 @@ class OrchestratorTests(OrchestratorCase):
         self.host.down = False
         d.tick()
         self.assertEqual((len(self.host.started), self.roles()), (1, ["coder"]))
+
+    def test_t8_the_board_hears_of_each_outage_once_and_of_the_recovery(self):
+        self.config["start_grace_seconds"] = 30
+        self.put(self.ready("DV-01"))
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+
+        def outage(seconds):
+            self.host.down = True
+            for _ in range(3):
+                d.tick()
+                self.now += seconds / 2
+            self.host.down = False
+            d.tick()
+            d.tick()
+            return [note.split(",")[0].split(".")[0] for note in self.notes("DV-01")]
+
+        down, back = "Waiting: Kanvas Flow cannot reach its Orchestrator", "Kanvas Flow reaches its Orchestrator again"
+        self.assertEqual(outage(10), [])
+        self.assertEqual(outage(40), [down, back])
+        self.assertEqual(outage(40), [down, back, down, back])
+        self.assertEqual(len(self.host.started), 1)
 
     def test_t12_a_missing_orchestrator_skill_stops_run(self):
         self.put(self.ready("DV-01"))

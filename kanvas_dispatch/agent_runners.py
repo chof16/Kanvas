@@ -58,6 +58,7 @@ class Runner:
 
 SETTLED = ("succeeded", "failed")
 OVER = (*SETTLED, "stopped")
+ENDED_TURN = ("idle", "done")
 
 
 class OrcaRunner(Runner):
@@ -106,7 +107,7 @@ class OrcaRunner(Runner):
             return "waiting"
         if liveness == "unverifiable":
             return "unknown"
-        return "idle" if (seen.get("stage") or {}).get("activity") == "idle" else "running"
+        return "idle" if (seen.get("stage") or {}).get("activity") in ENDED_TURN else "running"
 
     def reported(self, handle, spec):
         try:

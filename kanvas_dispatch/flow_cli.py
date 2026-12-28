@@ -48,6 +48,8 @@ def print_status(flow):
     print(f"State: {flow.state_dir}")
     for row in flow.store.rows("SELECT * FROM tasks ORDER BY task_id"):
         print(f"{row['task_id']}  {row['stage']}  loops {row['loops']}  {row['branch'] or ''}".rstrip())
+        if row["feedback"]:
+            print(f"    to fix first: {' '.join(row['feedback'].split())[:500]}")
     for run in flow.store.rows("SELECT * FROM runs WHERE state IN ('starting', 'running')"):
         worker = f", {run['handle']}" if run["handle"] else ""
         print(f"running: {run['task_id']} {run['role']} ({run['agent'] or 'tests'}{worker})")
@@ -81,7 +83,8 @@ def orchestrator_command(flow, args):
         if not task:
             raise FlowError(f"There is no task {args.id} on the board")
         if args.command == "wait":
-            flow.orchestrator_note(task["id"], f"Waiting: {args.text}")
+            if not flow.record_wait(task["id"], args.text):
+                print(f"{task['id']}: the board already says why it waits")
         else:
             flow.orchestrator_question(task["id"], args.text)
     return 0
