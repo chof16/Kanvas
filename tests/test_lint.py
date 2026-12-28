@@ -5,10 +5,14 @@ import io
 import os
 import re
 import subprocess
+import sys
 import tokenize
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from kanvas_dispatch import stages  # noqa: E402
+
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
 COMMENT_FREE_TESTS = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
                       "tests/test_modules.py", "tests/test_orchestrator.py")
@@ -25,6 +29,15 @@ AGENT_PROGRAMS = ("claude", "codex")
 ORCHESTRATOR_START = ("kanvas_dispatch/orchestrator_host.py", "start_orchestrator")
 SENDER_COMMANDS = ("run-create", "send", "worker-start")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
+
+
+def unclassified_stages(source, known):
+    moves = [node for node in ast.walk(ast.parse(source))
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "move"
+             and len(node.args) > 1]
+    return sorted({item.value for node in moves for item in ast.walk(node.args[1])
+                   if isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value != "worktree"
+                   and item.value not in known})
 
 
 def banned_flags(text):
@@ -215,6 +228,10 @@ class LintCheckTests(unittest.TestCase):
                      '["worktree", "create", "--repo", r]', '["agent", "list", "--worktree", w]'):
             self.assertEqual(agent_starts(f"call({fine})\n"), [], fine)
 
+    def test_a_stage_nothing_reports_is_caught(self):
+        planted = 'self.move(tid, "parked")\nself.move(tid, "code" if row["worktree"] else "lost")\n'
+        self.assertEqual(unclassified_stages(planted, ("code",)), ["lost", "parked"])
+
     def test_a_module_that_is_too_long_is_caught(self):
         sources = {"short.py": "x = 1\n" * MODULE_LINES, "long.py": "x = 1\n" * (MODULE_LINES + 1)}
         self.assertEqual(long_modules(sources, sources.get), ["long.py"])
@@ -282,6 +299,12 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertEqual(unnamed_senders(planted), ["worker-start"])
         found = [f"{name}: {command}" for name in dispatcher_files() for command in unnamed_senders(read(name))]
         self.assertEqual(found, [], "pass --from: not every Orca CLI reads the caller's terminal from the environment")
+
+    def test_every_stage_is_active_queued_or_reported_to_the_orchestrator(self):
+        known = ("queued", *stages.ACTIVE, *stages.STOPPED)
+        found = [f"{name}: {stage}" for name in dispatcher_files()
+                 for stage in unclassified_stages(read(name), known)]
+        self.assertEqual(found, [], "add it to stages.STOPPED, so that what waits for the task hears of it")
 
     def test_no_module_compares_files_by_path(self):
         found = [f"{name}:{number}" for name in package_modules() for number in files_compared_by_path(read(name))]

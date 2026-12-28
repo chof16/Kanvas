@@ -2,6 +2,7 @@ import os
 import re
 import sys
 
+from kanvas_board import board_model
 from kanvas_dispatch import agent_runners, checklists, flow_settings, git_commands, skills
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
@@ -19,6 +20,13 @@ SUMMARY_REQUIRED = ("planner", "simplifier")
 
 def retry_hint(role):
     return "Ask for changes on the proposal to try again." if role == "planner" else "Reply to try again."
+
+
+def without_opinions(notes):
+    replied = [any(later.get("by") == "human" for later in notes[index + 1:]) for index in range(len(notes))]
+    return [note for note, answered in zip(notes, replied)
+            if not str(note.get("by") or "").endswith(f"-{flow_settings.ORCHESTRATOR}")
+            or answered and str(note.get("text", "")).startswith(board_model.QUESTION)]
 
 
 class Launching:
@@ -78,8 +86,9 @@ class Launching:
         checks = checklists.checklist(task.get("desc", "")) if role in ("coder", "reviewer", "simplifier") else []
         if checks:
             lines += ["", "Approved tests and flows, by ID:", ""] + [f"- {key}: {item}" for key, item in checks]
-        notes = [n for n in task.get("notes") or []
-                 if name != "reviewer" or not str(n.get("by") or "").endswith(f"-{flow_settings.ORCHESTRATOR}")]
+        notes = task.get("notes") or []
+        if name == "reviewer":
+            notes = without_opinions(notes)
         notes = [f"- {n.get('by')}: {n.get('text')}"[:1000] for n in notes[-8:]]
         if notes:
             lines += ["", "Latest notes on the board:", ""] + notes

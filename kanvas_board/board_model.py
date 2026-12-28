@@ -238,6 +238,12 @@ def started_by(task):
 
 
 QUESTION = "Question:"
+WAITING = "Waiting:"
+
+
+def is_status(note):
+    """A note that says why a task waits. It answers no question and no request (mirrored in kanvas.html)."""
+    return note.get("by") != "human" and str(note.get("text", "")).startswith(WAITING)
 
 
 def open_question(task):
@@ -245,7 +251,7 @@ def open_question(task):
 
     The next note, from anyone, ends the wait, and so does the task leaving doing (mirrored in kanvas.html).
     """
-    notes = task.get("notes") or []
+    notes = [n for n in task.get("notes") or [] if not is_status(n)]
     last = notes[-1] if task.get("state") == "doing" and notes else None
     if last and last.get("by") != "human" and str(last.get("text", "")).startswith(QUESTION):
         return last
@@ -267,6 +273,8 @@ def change_request(task):
     if task.get("state") != "proposed":
         return None
     for note in reversed(task.get("notes") or []):
+        if is_status(note):
+            continue
         if note.get("by") != "human":
             return None
         if str(note.get("text", "")).startswith(CHANGES):

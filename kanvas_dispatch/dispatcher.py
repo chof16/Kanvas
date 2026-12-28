@@ -138,6 +138,8 @@ class Dispatcher(skills.SkillChecks, summaries.SharedSummaries, role_display.Rol
     def move(self, task_id, stage, **values):
         if stage == "code":
             values["reviewed"] = 0
+        if stage == "queued":
+            self.store.write("DELETE FROM notices WHERE task_id = ? AND key LIKE 'ended:%'", task_id)
         self.store.update("tasks", task_id, stage=stage, mark=len(self.notes(task_id)), **values)
         self.event(task_id, f"stage {stage}")
 

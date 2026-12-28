@@ -4,6 +4,9 @@ from kanvas_dispatch.flow_errors import FlowError
 
 
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
+STOPPED = {"ready": "is ready: what you held for it may start now",
+           "needs_human": "stopped for the human: what you held for it may start now",
+           "held": "is held, so it does not run for now: look again at what you made wait for it"}
 ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
 
 

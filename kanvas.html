@@ -1241,8 +1241,10 @@ function approveJoining(b, before) {
 // The note in which the agent working on `t` asked the human something in its chat, while it waits. The next note,
 // from anyone, ends the wait, and so does the task leaving doing (mirrors open_question in kanvas.py).
 const QUESTION = "Question:";
+const WAITING = "Waiting:";
+const isStatus = (n) => n.by !== "human" && String(n.text || "").startsWith(WAITING);
 function openQuestion(t) {
-  const last = t.state === "doing" ? t.notes[t.notes.length - 1] : null;
+  const last = t.state === "doing" ? t.notes.filter((n) => !isStatus(n)).pop() : null;
   return last && last.by !== "human" && String(last.text || "").startsWith(QUESTION) ? last : null;
 }
 const questionText = (n) => String(n.text || "").slice(QUESTION.length).trim();
@@ -1265,6 +1267,7 @@ const CHANGES = "Changes requested:";
 function changeRequest(t) {
   if (t.state !== "proposed") return null;
   for (let i = t.notes.length - 1; i >= 0; i--) {
+    if (isStatus(t.notes[i])) continue;
     if (t.notes[i].by !== "human") return null;
     if (String(t.notes[i].text || "").startsWith(CHANGES)) return t.notes[i];
   }
@@ -2492,7 +2495,7 @@ function applyRemote(fresh) {
 }
 
 const revised = (old, t) => old.state === "proposed" && t.state === "proposed" && ["title", "desc", "group", "deps"].some((k) => !sameJson(old[k], t[k]));
-const asked = (old, t) => !!openQuestion(t) && (!old || t.notes.length > old.notes.length);
+const asked = (old, t) => !!openQuestion(t) && (!old || t.notes.slice(old.notes.length).some((n) => !isStatus(n)));
 const moved = (old, t) => !old || old.state !== t.state || revised(old, t) || asked(old, t);
 
 // What agents did since the last poll, as toasts that lead to the task, and in the activity list of the inbox.
@@ -4160,7 +4163,7 @@ function fillPanel(panel, t) {
   const kids = dependents(t);
   const last = t.notes[t.notes.length - 1];
   // The block under the title shows the latest note of work under way or finished, and a proposal's open request for changes.
-  const top = (["doing", "review", "done"].includes(vs) ? last : vs === "proposed" ? changeRequest(t) : null) || null;
+  const top = openQuestion(t) || (["doing", "review", "done"].includes(vs) ? last : vs === "proposed" ? changeRequest(t) : null) || null;
 
   const title = h("textarea", { class: "p-title", rows: 1, value: drafts.title ?? t.title, "aria-label": "Title", readonly: ro, spellcheck: "false" });
   title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); focusPanel(); } if (e.key === "Escape") { title.value = t.title; focusPanel(); } });

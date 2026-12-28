@@ -3,14 +3,14 @@ import os
 import sys
 
 from kanvas_board import board_model
-from kanvas_dispatch import flow_settings, git_commands
+from kanvas_dispatch import flow_settings, git_commands, stages
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
 
 BRIEF_FILE = "brief.md"
 LOG_NAME = "orchestrator"
-DOWN_NOTE = "Waiting: Kanvas Flow cannot reach its Orchestrator, so nothing new starts."
-BACK_NOTE = "Kanvas Flow reaches its Orchestrator again."
+DOWN_NOTE = f"{board_model.WAITING} Kanvas Flow cannot reach its Orchestrator, so nothing new starts."
+BACK_NOTE = f"{board_model.WAITING} over. Kanvas Flow reaches its Orchestrator again."
 SILENT = "Orca does not answer"
 FAILURES_BEFORE_DOWN = 2
 NOTE_LIMIT = 1000
@@ -151,7 +151,7 @@ class Orchestration:
         lines = [text, "", "## Your assignment", "", f"- Board: {self.board_path}",
                  f"- Folder: {cwd}. Change no file in it.",
                  f"- Your orchestration Run: {run}. Take it over first: `orca orchestration run-use --id {run}`. "
-                 f"Then read what already reached it: `orca orchestration inbox --terminal run:{run} --limit 50`.",
+                 f"Then read what already reached it: `orca orchestration inbox --terminal run:{run} --limit 50 --full`.",
                  f"- Then say you are ready: `{flow} {LOG_NAME} ready`",
                  "", "## Commands", "",
                  f"    {kanvas} status", f"    {kanvas} show ID", f"    {flow} status",
@@ -208,15 +208,14 @@ class Orchestration:
         for task_id, role, key in waiting:
             if not self.told(key):
                 found.append((key, task_id, self.waiting_line(task_id, role)))
-        for task in self.board["tasks"] if waiting else []:
-            row = self.store.task(task["id"])
-            if not row or row["stage"] not in ("ready", "needs_human"):
+        for row in self.store.rows("SELECT * FROM tasks ORDER BY task_id") if waiting else []:
+            if row["stage"] not in stages.STOPPED:
                 continue
-            runs = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ?", task["id"])["n"]
-            key = f"ended:{task['id']}:{row['born']}:{row['stage']}:{runs}"
+            task_id = row["task_id"]
+            runs = self.store.row("SELECT COUNT(*) AS n FROM runs WHERE task_id = ?", task_id)["n"]
+            key = f"ended:{task_id}:{row['born']}:{row['stage']}:{runs}"
             if not self.told(key):
-                stopped = "is ready" if row["stage"] == "ready" else "stopped for the human"
-                found.append((key, task["id"], f"{task['id']} {stopped}: what you held for it may start now"))
+                found.append((key, task_id, f"{task_id} {stages.STOPPED[row['stage']]}"))
         launchable = {task_id for task_id, _, _ in waiting}
         for task in self.board["tasks"]:
             if task["state"] == "done" or not (task["state"] == "proposed" or task["id"] in launchable
@@ -276,7 +275,7 @@ class Orchestration:
         key = f"wait:{task_id}:{self.board_task(task_id).get('at') or ''}:{runs}:{replies}"
         if self.told(key):
             return False
-        self.orchestrator_note(task_id, f"Waiting: {reason}")
+        self.orchestrator_note(task_id, f"{board_model.WAITING} {reason}")
         self.remember([(key, task_id, reason)])
         return True
 

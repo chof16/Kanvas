@@ -11,12 +11,13 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from kanvas_board import board_files  # noqa: E402
+from kanvas_board import board_files, board_model  # noqa: E402
 from kanvas_dispatch import agent_runners, flow_cli, flow_errors, flow_settings, orchestrator_host, skills  # noqa: E402
 import test_flow  # noqa: E402
 from test_kanvas import task  # noqa: E402
 
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
+TAKEN_BY_HUMAN = {"at": "2026-12-28T12:00:00Z", "by": "human"}
 
 
 class FakeHost:
@@ -212,6 +213,19 @@ class LaunchTests(OrchestratorCase):
             self.assertNotIn(leak, reviewer.prompt)
         self.assertIn("show DV-01", coder.prompt)
         self.assertIn("T1: adds two numbers", reviewer.prompt)
+        self.finish(d, "DV-01", "ask", summary="Which way?")
+        d.reload()
+        d.orchestrator_note("DV-01", "Question: Should it round down?")
+        self.human("DV-01", note="Yes, do that")
+        d.orchestrator_note("DV-01", "Waiting: the coder looks careless")
+        d.tick()
+        self.launch(d, "DV-01", "coder")
+        self.commit(self.spec("DV-01").cwd, "again.txt")
+        self.report(self.spec("DV-01"))
+        self.launch(d, "DV-01", "reviewer")
+        answered = self.spec("DV-01").prompt
+        self.assertLess(answered.index("Should it round down?"), answered.index("Yes, do that"))
+        self.assertNotIn("looks careless", answered)
 
     def test_t7_it_cannot_get_round_max_loops_review_or_retest(self):
         self.put(self.ready("DV-01"))
@@ -280,6 +294,64 @@ class OrchestratorTests(OrchestratorCase):
         d.tick()
         d.tick()
         self.assertEqual((self.host.sent, len(self.host.started)), (said, 1))
+
+    def test_t3_a_blocker_that_is_held_reaches_it(self):
+        ids = ["DV-01", "DV-02", "DV-03", "DV-04", "DV-05"]
+        self.put(*[self.ready(tid) for tid in ids])
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+        for tid in ids[:4]:
+            self.launch(d, tid, "coder")
+        d.reload()
+        d.record_wait("DV-05", "it changes the same files as the others")
+        self.human("DV-01", state="todo")
+        self.human("DV-02", started=TAKEN_BY_HUMAN)
+        self.human("DV-03", state="proposed")
+        self.put(*[t for t in board_files.load_board(self.board_path)["tasks"] if t["id"] != "DV-04"])
+        d.tick()
+        d.tick()
+        for tid in ids[:4]:
+            with self.subTest(tid=tid):
+                self.assertEqual(self.host.heard(f"{tid} is held"), 1)
+
+    def test_t3_a_blocker_held_again_after_it_was_sent_back_is_told_again(self):
+        self.put(self.ready("DV-01"), self.ready("DV-02"))
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+        self.launch(d, "DV-01", "coder")
+        self.human("DV-01", state="todo")
+        d.tick()
+        d.resume("DV-01")
+        d.tick()
+        self.human("DV-01", state="doing", started=TAKEN_BY_HUMAN)
+        d.tick()
+        d.tick()
+        self.assertEqual(self.host.heard("DV-01 is held"), 2)
+
+    def test_t8_a_waiting_note_keeps_the_change_request_on_a_proposal(self):
+        self.put(task("DV-01", "proposed", "DV", desc="An idea"))
+        self.human("DV-01", note="Changes requested: smaller")
+        d = self.flow()
+        d.tick()
+        d.orchestrator_ready()
+
+        def requested():
+            return board_model.change_request(self.get("DV-01"))
+
+        d.reload()
+        d.record_wait("DV-01", "the machine is full")
+        self.assertIsNotNone(requested())
+        self.host.down = True
+        d.tick()
+        d.tick()
+        self.assertIn("cannot reach its Orchestrator", self.notes("DV-01")[-1])
+        self.assertIsNotNone(requested())
+        self.host.down = False
+        d.tick()
+        self.assertIn("reaches its Orchestrator again", self.notes("DV-01")[-1])
+        self.assertIsNotNone(requested())
 
     def test_t3_a_reply_reaches_it_for_a_task_that_never_started(self):
         self.put(self.ready("DV-01"))
@@ -380,6 +452,7 @@ class OrchestratorTests(OrchestratorCase):
         self.assertIn("DV-01 first, then DV-02.", third["prompt"])
         self.assertNotIn("half writ", third["prompt"])
         self.assertIn("run-use --id run_1", third["prompt"])
+        self.assertIn("inbox --terminal run:run_1 --limit 50 --full", third["prompt"])
         self.assertEqual((self.host.runs, list(self.host.open)), (["run_1"], ["chat-3"]))
         self.assertNotEqual(os.path.realpath(third["cwd"]), self.repo)
         self.assertEqual((third["model"], len(self.host.started)), (OPUS, 3))
@@ -463,7 +536,7 @@ class OrchestratorTests(OrchestratorCase):
             d.tick()
             return [note.split(",")[0].split(".")[0] for note in self.notes("DV-01")]
 
-        down, back = "Waiting: Kanvas Flow cannot reach its Orchestrator", "Kanvas Flow reaches its Orchestrator again"
+        down, back = "Waiting: Kanvas Flow cannot reach its Orchestrator", "Waiting: over"
         self.assertEqual(outage(10), [])
         self.assertEqual(outage(40), [down, back])
         self.assertEqual(outage(40), [down, back, down, back])
