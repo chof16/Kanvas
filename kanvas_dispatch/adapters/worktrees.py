@@ -3,7 +3,8 @@ import os
 import shutil
 import subprocess
 
-from kanvas_dispatch import git_commands, naming
+from kanvas_dispatch import naming
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
 
@@ -25,8 +26,11 @@ class Workspaces:
     def at(self, branch):
         return next((path for path, name in self.checkouts() if name == branch), None)
 
-    def remove(self, path):
+    def remove(self, path, delete_branch=False):
         raise NotImplementedError
+
+    def busy(self, path):
+        return False
 
     def branches(self, task_id):
         out = git_commands.git(self.repo, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{naming.BRANCH_PREFIX}")
@@ -89,5 +93,12 @@ class OrcaWorkspaces(Workspaces):
     def rename(self, path, name):
         self.call(["worktree", "set", "--worktree", f"path:{path}", "--display-name", name])
 
-    def remove(self, path):
-        self.call(["worktree", "rm", "--worktree", f"path:{path}"])
+    def remove(self, path, delete_branch=False):
+        self.call(["worktree", "rm", "--worktree", f"path:{path}"] + (["--delete-branch"] if delete_branch else []))
+
+    def busy(self, path):
+        try:
+            agents = self.call(["agent", "list", "--worktree", f"path:{path}"]).get("agents", [])
+        except FlowError:
+            return True
+        return any(agent.get("state") != "done" for agent in agents)

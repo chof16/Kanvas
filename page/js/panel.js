@@ -196,7 +196,7 @@ function fillPanel(panel, t) {
   const kids = dependents(t);
   const last = t.notes[t.notes.length - 1];
   // The block under the title shows the latest note of work under way or finished, and a proposal's open request for changes.
-  const top = (["doing", "review", "done"].includes(vs) ? last : vs === "proposed" ? changeRequest(t) : null) || null;
+  const top = openQuestion(t) || (["doing", "review", "done"].includes(vs) ? last : vs === "proposed" ? changeRequest(t) : null) || null;
 
   const title = h("textarea", { class: "p-title", rows: 1, value: drafts.title ?? t.title, "aria-label": "Title", readonly: ro, spellcheck: "false" });
   title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); focusPanel(); } if (e.key === "Escape") { title.value = t.title; focusPanel(); } });

@@ -2,7 +2,8 @@ import hashlib
 import os
 
 from kanvas_board.board import board_model
-from kanvas_dispatch import flow_settings, git_commands
+from kanvas_dispatch import flow_settings
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError
 
 
@@ -18,17 +19,18 @@ class Planning:
                     if n.get("by") == "human" and str(n.get("text", "")).startswith(board_model.CHANGES))
         return f"{task['id']}:planner:{task.get('at') or ''}:{asked}"
 
-    def plan(self, task_id):
+    def planner_wanted(self, task_id):
         task = self.board_task(task_id)
         key = task and self.planner_key(task)
-        if not key or self.store.row("SELECT 1 FROM runs WHERE key = ?", key) or self.store.active_run(task["id"]):
-            return
+        if not key or self.store.row("SELECT 1 FROM runs WHERE key = ?", key):
+            return None
         scratch = self.scratch(key)
-        if (scratch and scratch["problem"]) or self.slots_left() < 1 or not self.has_skill(task["id"], "planner"):
-            return
-        folder = self.planner_folder(task["id"], key)
+        return None if scratch and scratch["problem"] else key
+
+    def plan(self, task_id, key, model=None, instructions=""):
+        folder = self.planner_folder(task_id, key)
         if folder:
-            self.launch(task, "planner", folder, None, key)
+            self.launch(self.board_task(task_id), "planner", folder, None, key, model, instructions)
 
     def scratch(self, key):
         return self.store.row("SELECT * FROM scratch WHERE run_key = ?", key)

@@ -1460,11 +1460,13 @@ class QuestionTests(TempBoard):
         board["tasks"] = [task("Q-01", "doing", notes=[q]), task("Q-02", "doing", notes=[q, later]),
                           task("Q-03", "review", notes=[q]), task("Q-04", "doing", notes=[dict(q, by="human")]),
                           task("Q-05", "doing", notes=[dict(q, text="Questions: none")]), task("Q-06", "doing"),
-                          task("Q-07", "doing", notes=[later, q])]
+                          task("Q-07", "doing", notes=[later, q]),
+                          task("Q-08", "doing", notes=[q, dict(later, text="Waiting: for room")]),
+                          task("Q-09", "doing", notes=[dict(later, text="Waiting: for room")])]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(normalize(input).tasks.map((t) => !!openQuestion(t))));", json.dumps(board))
         expected = [board_model.open_question(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
-        self.assertEqual(expected, [True, False, False, False, False, False, True])
+        self.assertEqual(expected, [True, False, False, False, False, False, True, True, False])
 
 
 class ChangeRequestTests(TempBoard):
@@ -1514,11 +1516,12 @@ class ChangeRequestTests(TempBoard):
                           task("C-03", "proposed", notes=[r, agent]), task("C-04", "todo", notes=[r]),
                           task("C-05", "proposed", notes=[dict(r, by="codex")]), task("C-06", "proposed", notes=[dict(r, text="Changes requested")]),
                           task("C-07", "proposed"), task("C-08", "proposed", notes=[agent, r]),
-                          task("C-09", "proposed", notes=[r, agent, human]), task("C-10", "proposed", notes=[r, unsigned])]
+                          task("C-09", "proposed", notes=[r, agent, human]), task("C-10", "proposed", notes=[r, unsigned]),
+                          task("C-11", "proposed", notes=[r, dict(agent, text="Waiting: for room")])]
         out = run_html_js(self, "process.stdout.write(JSON.stringify(normalize(input).tasks.map((t) => !!changeRequest(t))));", json.dumps(board))
         expected = [board_model.change_request(t) is not None for t in board["tasks"]]
         self.assertEqual(json.loads(out), expected)
-        self.assertEqual(expected, [True, True, False, False, False, False, False, True, False, False])
+        self.assertEqual(expected, [True, True, False, False, False, False, False, True, False, False, True])
 
 
 class YoloTests(TempBoard):

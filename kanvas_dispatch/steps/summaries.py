@@ -45,11 +45,14 @@ class SharedSummaries:
             f.write("\n".join(header))
         self.publish()
 
-    def reading_lines(self, reader):
+    def reading_lines(self, reader, agent):
         lines = ["", "## Reading files", ""]
         if reader:
-            lines.append(f"- When you need to read files, hand the reading to a subagent running {reader} and ask it "
-                         "for a summary. If your tool cannot start subagents, read them yourself.")
+            lines.append(f"- When you need to read files, hand the reading to an Orca worker on the model {reader}. "
+                         "Start it with Orca's `orchestration` skill (`orca orchestration worker-start --environment "
+                         f"local --worktree current --agent {agent} --model {reader} --spec-file FILE`, with the file "
+                         "outside the repository), never with your own tool's subagents. Ask it for a summary; it "
+                         "changes nothing and starts no other agent. If it cannot be started, read them yourself.")
         else:
             lines.append("- Read the files you need yourself.")
         lines += ["- A summary helps you find things. It is not proof.",

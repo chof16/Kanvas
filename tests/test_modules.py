@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from kanvas_board import installation, release  # noqa: E402
-from kanvas_dispatch import agent_runners  # noqa: E402
+from kanvas_dispatch.adapters import agent_runners  # noqa: E402
 from test_lint import PACKAGES, package_modules  # noqa: E402
 
 SCRIPT = os.path.join(ROOT, "kanvas.py")

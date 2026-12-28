@@ -1,11 +1,13 @@
 from kanvas_board.board import board_model
-from kanvas_dispatch import checklists, flow_settings, git_commands
+from kanvas_dispatch import checklists, flow_settings
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError
 
 
 class Outcomes:
-    def apply_result(self, run, status, summary, checks, reading):
+    def apply_result(self, run, status, summary, checks, reading, reported):
         task_id, role = run["task_id"], run["role"]
+        said_fail = reported and status == "fail"
         task = self.board_task(task_id)
         if not task or str(task.get("at") or "") != run["born"]:
             return "fail", "The task left the board."
@@ -36,7 +38,7 @@ class Outcomes:
         if status == "ask":
             self.ask_human(task_id, summary or f"The {role} has a question.")
         elif status == "fail":
-            self.failed_loop(row, role, summary or f"The {role} failed without saying why.")
+            self.failed_loop(row, role, summary or f"The {role} failed without saying why.", said_fail)
         elif role == "coder":
             text = summary or "Done."
             if task["state"] == "doing":
@@ -47,7 +49,7 @@ class Outcomes:
         elif role == "reviewer":
             self.move(task_id, "simplify")
         elif role == "simplifier":
-            self.move(task_id, "retest")
+            self.move(task_id, "retest", feedback="")
         else:
             if task["state"] == "review":
                 after = ("Mark it done to accept it: its branch is then pushed and a pull request is opened. "
@@ -71,11 +73,14 @@ class Outcomes:
             return f"The worktree could not be checked: {e}"
         return None
 
-    def failed_loop(self, row, role, reason):
+    def failed_loop(self, row, role, reason, said_fail):
         task_id, loops = row["task_id"], row["loops"] + 1
         if loops >= self.config["max_loops"]:
             self.ask_human(task_id, f"{loops} attempts failed. The last one, by the {role}: {reason[:1500]}\n"
                                     "Reply with what to change to let it try again.", loops)
+            return
+        if role == "retest" or (role == "simplifier" and not said_fail):
+            self.move(task_id, "simplify", loops=loops, feedback=f"{role}: {reason}")
             return
         if self.board_task(task_id)["state"] == "review":
             self.send_back(task_id, f"({role}) {reason[:3000]}")
@@ -89,7 +94,8 @@ class Outcomes:
             task = self.board_task(task_id)
         if task and task["state"] == "doing":
             asked = board_model.open_question(task)
-            if not asked or self.store.row("SELECT 1 FROM waits WHERE notice = ?", board_model.question_text(asked)):
+            if (not asked or str(asked.get("by") or "").endswith(f"-{flow_settings.ORCHESTRATOR}")
+                    or self.store.row("SELECT 1 FROM waits WHERE notice = ?", board_model.question_text(asked))):
                 self.cli("ask", task_id, text=question)
         elif task and task["state"] != "done":
             self.note_once(task_id, question)

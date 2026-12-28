@@ -219,7 +219,7 @@ function applyRemote(fresh) {
 }
 
 const revised = (old, t) => old.state === "proposed" && t.state === "proposed" && ["title", "desc", "group", "deps"].some((k) => !sameJson(old[k], t[k]));
-const asked = (old, t) => !!openQuestion(t) && (!old || t.notes.length > old.notes.length);
+const asked = (old, t) => !!openQuestion(t) && (!old || t.notes.slice(old.notes.length).some((n) => !isStatus(n)));
 const moved = (old, t) => !old || old.state !== t.state || revised(old, t) || asked(old, t);
 
 // What agents did since the last poll, as toasts that lead to the task, and in the activity list of the inbox.
@@ -234,7 +234,7 @@ function announce(moves, withdrawn, where = null, b = board) {
     ...withdrawn.map((t) => ({ id: t.id, title: t.title, verb: "withdrew", state: null, by: null })),
     ...shown.map(([t, old]) => {
       const last = t.notes[t.notes.length - 1], by = last && t.notes.length > (old ? old.notes.length : 0) ? last.by : !old && t.by !== "human" ? t.by || null : null;
-      if (asked(old, t)) return { id: t.id, title: t.title, verb: "asks", state: "ask", by };
+      if (asked(old, t)) return { id: t.id, title: t.title, verb: "asks", state: "ask", by: openQuestion(t).by || null };
       const verb = old && revised(old, t) ? "revised" : !old && t.state === "proposed" ? "proposed" : ACTIVITY[t.state];
       return { id: t.id, title: t.title, verb, state: vstateIn(ix, t), by };
     }),

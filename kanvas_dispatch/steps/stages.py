@@ -4,17 +4,21 @@ from kanvas_dispatch.flow_errors import FlowError
 
 
 ACTIVE = ("worktree", "code", "review", "simplify", "retest")
+STOPPED = {"ready": "is ready: what you held for it may start now",
+           "needs_human": "stopped for the human: what you held for it may start now",
+           "held": "is held, so it does not run for now: look again at what you made wait for it"}
 ROLE_OF = {"code": "coder", "review": "reviewer", "simplify": "simplifier", "retest": "retest"}
 
 
 class Stages:
     def advance(self, task_id):
         row = self.store.task(task_id)
-        if not row or row["stage"] not in ACTIVE or self.store.active_run(task_id) or not self.board_task(task_id):
-            return
-        upcoming = ROLE_OF.get(row["stage"], "coder")
-        if not (upcoming == "retest" and self.config["test_command"]) and not self.has_skill(task_id, upcoming):
-            return
+        if (row and row["stage"] == "retest" and self.config["test_command"] and self.board_task(task_id)
+                and not self.store.active_run(task_id)):
+            self.step(task_id)
+
+    def step(self, task_id, model=None, instructions=""):
+        row = self.store.task(task_id)
         if row["stage"] == "worktree":
             self.make_worktree(row)
             row = self.store.task(task_id)
@@ -34,7 +38,7 @@ class Stages:
                 task = self.board_task(task_id)
             self.store.update("tasks", task_id, started=1, mark=len(self.notes(task_id)))
             row = self.store.task(task_id)
-        self.launch(task, role, row["worktree"], row)
+        self.launch(task, role, row["worktree"], row, model=model, instructions=instructions)
 
     def make_worktree(self, row):
         task_id = row["task_id"]

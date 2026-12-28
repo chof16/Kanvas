@@ -1,6 +1,7 @@
 import os
 
-from kanvas_dispatch import flow_settings, git_commands, naming
+from kanvas_dispatch import flow_settings, naming
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
 

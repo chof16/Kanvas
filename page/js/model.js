@@ -131,8 +131,10 @@ function approveJoining(b, before) {
 // The note in which the agent working on `t` asked the human something in its chat, while it waits. The next note,
 // from anyone, ends the wait, and so does the task leaving doing (mirrors open_question in kanvas.py).
 const QUESTION = "Question:";
+const WAITING = "Waiting:";
+const isStatus = (n) => n.by !== "human" && String(n.text || "").startsWith(WAITING);
 function openQuestion(t) {
-  const last = t.state === "doing" ? t.notes[t.notes.length - 1] : null;
+  const last = t.state === "doing" ? t.notes.filter((n) => !isStatus(n)).pop() : null;
   return last && last.by !== "human" && String(last.text || "").startsWith(QUESTION) ? last : null;
 }
 const questionText = (n) => String(n.text || "").slice(QUESTION.length).trim();
@@ -155,6 +157,7 @@ const CHANGES = "Changes requested:";
 function changeRequest(t) {
   if (t.state !== "proposed") return null;
   for (let i = t.notes.length - 1; i >= 0; i--) {
+    if (isStatus(t.notes[i])) continue;
     if (t.notes[i].by !== "human") return null;
     if (String(t.notes[i].text || "").startsWith(CHANGES)) return t.notes[i];
   }

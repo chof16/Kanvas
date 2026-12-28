@@ -18,10 +18,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from kanvas_board import errors  # noqa: E402
 from kanvas_board.board import board_files, board_model  # noqa: E402
-from kanvas_dispatch import (  # noqa: E402
-    agent_runners, checklists, dispatcher, flow_cli, flow_errors, flow_settings, git_commands, naming, pull_requests,
-    skills, worktrees,
-)
+from kanvas_dispatch import checklists, dispatcher, flow_cli, flow_errors, flow_settings, naming  # noqa: E402
+from kanvas_dispatch.steps import skills  # noqa: E402
+from kanvas_dispatch.adapters import agent_runners, git_commands, pull_requests, worktrees  # noqa: E402
 from test_kanvas import task, write_board  # noqa: E402
 
 FLOW_HOME = tempfile.mkdtemp(prefix="kanvas-flow-home-")
@@ -46,7 +45,21 @@ def git(cwd, *args):
     return git_commands.git(cwd, *args)
 
 
-def write_skills(folder, roles=flow_settings.AGENT_ROLES, mark="Temporary"):
+def launch_all(d):
+    for task_id, role, _ in d.waiting():
+        d.guard(task_id, lambda found, role=role: d.launch_step(found, role), task_id)
+
+
+def stand_in_orchestrator(tick=dispatcher.Dispatcher.tick):
+    def run(d):
+        tick(d)
+        if d.host is None:
+            launch_all(d)
+
+    return mock.patch.object(dispatcher.Dispatcher, "tick", run)
+
+
+def write_skills(folder, roles=flow_settings.ROLES, mark="Temporary"):
     for role in roles:
         os.makedirs(os.path.join(folder, f"kanvas-{role}"), exist_ok=True)
         with open(os.path.join(folder, f"kanvas-{role}", "SKILL.md"), "w", encoding="utf-8") as f:
@@ -94,7 +107,7 @@ class FakeWorkspaces(worktrees.Workspaces):
         git(self.repo, "worktree", "add", "-q", "-b", branch, os.path.join(self.folder, branch.replace("/", "-")),
             self.base)
 
-    def remove(self, path):
+    def remove(self, path, delete_branch=False):
         git(self.repo, "worktree", "remove", path)
         self.removed.append(path)
 
@@ -122,7 +135,13 @@ class FakeRunner(agent_runners.Runner):
 
 
 class FlowCase(unittest.TestCase):
+    orchestrated = True
+
     def setUp(self):
+        if self.orchestrated:
+            patcher = stand_in_orchestrator()
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="kanvas-flow-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.repo = make_repo(self.dir)
@@ -159,11 +178,11 @@ class FlowCase(unittest.TestCase):
     def ready(self, tid, deps=(), **extra):
         return task(tid, extra.pop("state", "todo"), "DV", deps, desc=extra.pop("desc", DESC), **extra)
 
-    def dispatcher(self, runners=None):
+    def dispatcher(self, runners=None, host=None):
         made = dispatcher.Dispatcher(self.config, self.board_path, self.repo, self.state, self.workspaces,
                                runners or {"fake": self.runner, "command": agent_runners.CommandRunner()},
                                clock=lambda: self.now, out=lambda line: None,
-                               library=os.path.join(self.dir, "library"))
+                               library=os.path.join(self.dir, "library"), host=host)
         self.dispatchers.append(made)
         return made
 
@@ -243,18 +262,20 @@ class UnitTests(unittest.TestCase):
             return flow_settings.load_config(path)
 
         default = flow_settings.load_config()
-        self.assertEqual((default["parallel"], default["max_loops"]), (2, 3))
-        for settings in default["roles"].values():
+        self.assertEqual(default["max_loops"], 3)
+        for role in flow_settings.AGENT_ROLES:
+            settings = default["roles"][role]
             self.assertEqual((settings["agent"], settings["model"], settings["effort"]),
                              ("claude", "claude-sonnet-5-6", "high"))
-        roles = load({"parallel": 1, "roles": {"coder": {"model": "other"}, "reviewer": {"agent": "codex"}}})["roles"]
+        roles = load({"models": ["other"] + default["models"],
+                      "roles": {"coder": {"model": "other"}, "reviewer": {"agent": "codex"}}})["roles"]
         self.assertEqual((roles["coder"]["agent"], roles["coder"]["model"], roles["coder"]["effort"]),
                          ("claude", "other", "high"))
         self.assertEqual((roles["reviewer"]["agent"], roles["reviewer"]["model"], roles["reviewer"]["effort"]),
                          ("codex", "", ""))
         shipped = flow_settings.load_config(os.path.join(ROOT, "kanvas-flow.json"))
-        self.assertEqual(set(shipped["roles"]), set(flow_settings.AGENT_ROLES))
-        for bad in ({"parallel": 0}, {"max_loops": "3"}, {"paralel": 2}, {"roles": {"tester": {}}},
+        self.assertEqual(set(shipped["roles"]), set(flow_settings.ROLES))
+        for bad in ({"max_loops": "3"}, {"paralel": 2}, {"roles": {"tester": {}}},
                     {"roles": {"coder": {"modle": "x"}}}, {"roles": {"coder": {"model": "", "effort": "high"}}},
                     "{not json", "[]"):
             with self.subTest(bad=bad), self.assertRaises(flow_errors.FlowError):
@@ -286,38 +307,68 @@ class UnitTests(unittest.TestCase):
 
         runner = agent_runners.OrcaRunner(call)
         spec = agent_runners.RunSpec("k", "DV-01", "coder", "claude", "m", "high", "/w", "Do it", "/r.json", None)
-        answers["agent launch"] = {"launch": {"outcome": {"handle": "term_1"}}}
-        self.assertEqual(runner.start(spec), "term_1")
-        self.assertEqual(calls[-1], ["agent", "launch", "--agent", "claude", "--worktree", "path:/w", "--surface",
-                                     "terminal", "--prompt", "Do it", "--model", "m", "--effort", "high"])
-        answers["agent launch"] = {"agentTerminalHandle": "term_2"}
-        self.assertEqual(runner.start(spec._replace(model="", effort="")), "term_2")
-        self.assertNotIn("--model", calls[-1])
-        answers["agent launch"] = {}
-        with self.assertRaises(flow_errors.FlowError):
+        with self.assertRaises(flow_errors.Refused):
             runner.start(spec)
-        term = {"handle": "term_1", "tabId": "t", "leafId": "l", "agentIdentity": "claude"}
-        answers["terminal list"] = {"terminals": [term]}
-        for state, expected in (("working", "running"), ("blocked", "waiting"), ("waiting", "waiting"),
-                                ("done", "idle")):
-            answers["agent list"] = {"agents": [{"paneKey": "t:l", "state": state}]}
-            self.assertEqual(runner.poll("term_1", spec), expected)
+        self.assertEqual(calls, [])
+        runner.bind(lambda: "run_1", lambda: "term_1")
+        answers["orchestration worker-start"] = {"dispatchId": "ctx_1", "state": "ready"}
+        self.assertEqual(runner.start(spec), "ctx_1")
+        self.assertEqual(calls[-1], ["orchestration", "worker-start", "--environment", "local", "--run", "run_1",
+                                     "--from", "term_1", "--worktree", "path:/w", "--agent", "claude", "--task-title", "DV-01 · Coder",
+                                     "--spec", "Do it", "--model", "m", "--effort", "high"])
+        runner.start(spec._replace(model="", effort=""))
+        self.assertNotIn("--model", calls[-1])
+        for answer, kind in (({}, flow_errors.FlowError), ({"dispatchId": "c", "state": "outcome_unknown"},
+                              flow_errors.FlowError), ({"failedStage": "launch"}, flow_errors.Refused)):
+            answers["orchestration worker-start"] = answer
+            with self.subTest(answer=answer), self.assertRaises(flow_errors.FlowError) as caught:
+                runner.start(spec)
+            self.assertIs(type(caught.exception), kind)
+
+        def shown(state, activity="working", liveness="live", wait=None):
+            answers["orchestration worker-show"] = {
+                "worker": {"state": state}, "observation": {"agentWait": wait},
+                "projection": {"liveness": {"verdict": liveness}, "stage": {"activity": activity}}}
+
+        for expected, settled, show in (
+                ("running", False, ("ready",)), ("idle", False, ("ready", "idle")), ("idle", False, ("ready", "done")),
+                ("waiting", False, ("ready", "idle", "live", {"kind": "permission"})),
+                ("unknown", False, ("ready", "working", "unverifiable")),
+                ("exited", False, ("ready", "working", "exited")), ("exited", False, ("stopped",)),
+                ("idle", True, ("succeeded", "idle")), ("idle", True, ("failed", "unknown", "exited"))):
+            shown(*show)
+            with self.subTest(show=show):
+                self.assertEqual((runner.poll("ctx_1", spec), runner.reported("ctx_1", spec)), (expected, settled))
+        answers["orchestration worker-release"] = answers["orchestration worker-stop"] = {}
+        for state, verb in (("succeeded", "worker-release"), ("stopped", "worker-release"), ("ready", "worker-stop")):
+            shown(state)
+            self.assertTrue(runner.close("ctx_1"))
+            self.assertEqual(calls[-1], ["orchestration", verb, "--dispatch", "ctx_1"])
+        answers["orchestration worker-stop"] = flow_errors.Refused("stop_unknown")
+        self.assertFalse(runner.close("ctx_1"))
+        worker = {"workspace": "repo::/w", "state": "ready", "liveness": "live"}
+        answers["orchestration worker-list"] = {"workers": [worker]}
+        self.assertIs(runner.alive(spec), True)
+        answers["orchestration worker-list"] = {"workers": [dict(worker, state="succeeded")]}
+        self.assertIs(runner.alive(spec), False)
+        answers["orchestration worker-show"] = answers["orchestration worker-list"] = flow_errors.FlowError("down")
+        self.assertEqual((runner.poll("ctx_1", spec), runner.reported("ctx_1", spec)), ("unknown", False))
+        self.assertIsNone(runner.alive(spec))
+        answers["orchestration worker-read"] = {"transcript": {"messages": [
+            {"role": "user", "blocks": [{"text": "the prompt"}]},
+            {"role": "assistant", "blocks": [{"text": "Added a note."}, {"type": "tool"}]}]}}
+        self.assertEqual(runner.read("ctx_1"), "Added a note.")
         workspaces = worktrees.OrcaWorkspaces("/repo", "main", call)
         answers["worktree rm"] = {}
         workspaces.remove("/w")
         self.assertEqual(calls[-1], ["worktree", "rm", "--worktree", "path:/w"])
-        answers["agent list"] = {"agents": []}
-        self.assertEqual(runner.poll("term_1", spec), "running")
-        self.assertEqual(runner.poll("gone", spec), "unknown")
-        self.assertIs(runner.alive(spec), True)
-        answers["terminal list"] = {"terminals": []}
-        self.assertEqual(runner.poll("term_1", spec), "exited")
-        self.assertIs(runner.alive(spec), False)
-        answers["terminal list"] = flow_errors.FlowError("down")
-        self.assertEqual(runner.poll("term_1", spec), "unknown")
-        self.assertIsNone(runner.alive(spec))
-        answers["terminal close"] = flow_errors.Refused("gone")
-        self.assertFalse(runner.close("term_1"))
+        workspaces.remove("/w", delete_branch=True)
+        self.assertEqual(calls[-1], ["worktree", "rm", "--worktree", "path:/w", "--delete-branch"])
+        answers["agent list"] = {"agents": [{"state": "done"}]}
+        self.assertFalse(workspaces.busy("/w"))
+        for found in ({"agents": [{"state": "working"}]}, flow_errors.FlowError("down")):
+            answers["agent list"] = found
+            self.assertTrue(workspaces.busy("/w"))
         answers["worktree create"] = {}
         worktrees.OrcaWorkspaces("/repo", "origin/main", call).create("tarea/DV-01-x")
         self.assertEqual(calls[-1], ["worktree", "create", "--repo", "path:/repo", "--name", "tarea-DV-01-x",
@@ -487,24 +538,6 @@ class PipelineTests(FlowCase):
         with mock.patch.object(sys, "stderr", io.StringIO()) as err:
             self.assertEqual(flow_cli.main(inside), 1)
         self.assertIn("outside the repository", err.getvalue())
-
-    def test_10_parallel_limit(self):
-        self.put(*[self.ready(f"DV-0{n}") for n in range(1, 5)])
-        d = self.dispatcher()
-        d.tick()
-        d.tick()
-        self.assertEqual([s.task_id for s in self.runner.started], ["DV-01", "DV-02"])
-        self.assertEqual([self.get(f"DV-0{n}")["state"] for n in range(1, 5)], ["doing", "doing", "todo", "todo"])
-        for _ in range(4):
-            self.play(d, "DV-01")
-        self.assertEqual(self.stage(d, "DV-01"), "ready")
-        d.tick()
-        self.assertEqual(self.roles("DV-03"), ["coder"])
-        self.assertEqual(self.roles("DV-04"), [])
-        self.human("DV-01", "todo", "Sent back: more")
-        d.tick()
-        self.assertEqual(self.stage(d, "DV-01"), "queued")
-        self.assertEqual(d.slots_left(), 0)
 
     def test_11_one_worktree_and_branch_per_task(self):
         self.put(self.ready("DV-01", title="First"))
@@ -754,11 +787,11 @@ class PipelineTests(FlowCase):
             self.play(d, "DV-01")
         self.assertEqual(self.stage(d, "DV-01"), "retest")
         restarted = self.dispatcher()
-        self.wait(restarted, "DV-01", "code")
+        self.wait(restarted, "DV-01", "simplify")
         self.assertIn("retest: Tests failed (exit 1)", self.spec("DV-01").prompt)
+        self.assertEqual(self.spec("DV-01").role, "simplifier")
         os.remove(fail)
-        for _ in range(3):
-            self.play(restarted, "DV-01")
+        self.play(restarted, "DV-01")
         self.wait(restarted, "DV-01", "ready")
         with open(runs, encoding="utf-8") as f:
             self.assertEqual(f.read().split(), ["run", "run"])
@@ -872,7 +905,7 @@ class ReaderTests(FlowCase):
     def test_26_every_role_delegates_its_reading(self):
         specs = self.every_role()
         for spec in specs:
-            self.assertIn("hand the reading to a subagent running claude-haiku-5-5", spec.prompt, spec.role)
+            self.assertIn("hand the reading to an Orca worker on the model claude-haiku-5-5", spec.prompt, spec.role)
             self.assertIn(os.path.join(self.state, "summaries"), spec.prompt, spec.role)
         self.assertIn("what each changed file does and what needs refactoring", specs[3].prompt)
 
@@ -895,7 +928,7 @@ class ReaderTests(FlowCase):
         self.play(d, "DV-01", reading="")
         self.assertEqual(self.spec("DV-01").role, "simplifier")
         self.play(d, "DV-01", reading="")
-        self.assertEqual(self.spec("DV-01").role, "coder")
+        self.assertEqual(self.roles("DV-01"), ["coder", "reviewer", "simplifier", "simplifier"])
         self.assertIn("No summary of the files read", self.spec("DV-01").prompt)
 
     def test_29_sharing_is_off_until_a_project_turns_it_on(self):
@@ -972,7 +1005,7 @@ class StuckAndPlannerTests(FlowCase):
         d.tick()
         d.tick()
         [notice] = self.announced("DV-01")
-        for expected in ("Question: The coder", "tarea-DV-01-task-dv-01", "fake terminal fake-1"):
+        for expected in ("Question: The coder", "tarea-DV-01-task-dv-01", "fake worker fake-1"):
             self.assertIn(expected, notice)
         self.assertTrue(self.asking("DV-01"))
         d.close()
@@ -1096,7 +1129,6 @@ class StuckAndPlannerTests(FlowCase):
     def test_35_unexpected_changes_are_kept_and_reported(self):
         ids = ("DV-01", "DV-02", "DV-03", "DV-04")
         self.proposals(*ids)
-        self.config["parallel"] = 4
         d = self.dispatcher()
         d.tick()
         folders = {tid: self.spec(tid).cwd for tid in ids}
@@ -1198,7 +1230,6 @@ class RoleSkillTests(FlowCase):
         self.assertEqual(self.dispatcher().store.rows("SELECT * FROM runs"), [])
 
     def test_40_a_skill_that_goes_missing_stops_only_its_role(self):
-        self.config["parallel"] = 4
         self.put(self.ready("DV-01"), task("DV-02", "proposed", "DV", desc="An idea"))
         for role in ("planner", "reviewer"):
             shutil.rmtree(os.path.join(self.skills, f"kanvas-{role}"))
@@ -1450,14 +1481,17 @@ class SettingsTests(FlowCase):
         self.assertEqual(os.path.dirname(user), os.path.join(self.dir, "config-home", "kanvas-flow"))
         self.assertEqual(os.path.basename(user), os.path.basename(flow_settings.default_state_dir(self.board_path, self.repo))
                          + ".json")
-        self.assertEqual((self.built().config_path, self.built().config["parallel"]), (None, 2))
-        write_json(user, {"parallel": 3})
-        self.assertEqual((self.built().config_path, self.built().config["parallel"]), (user, 3))
-        in_repo = write_json(os.path.join(self.repo, "kanvas-flow.json"), {"max_loops": 4})
-        chosen = self.built()
-        self.assertEqual((chosen.config_path, chosen.config["parallel"], chosen.config["max_loops"]), (in_repo, 2, 4))
-        given = write_json(os.path.join(self.dir, "given.json"), {"parallel": 5})
-        self.assertEqual((self.built(given).config_path, self.built(given).config["parallel"]), (given, 5))
+        def chosen(explicit=None):
+            made = self.built(explicit)
+            return made.config_path, made.config["max_loops"]
+
+        self.assertEqual(chosen(), (None, 3))
+        write_json(user, {"max_loops": 5})
+        self.assertEqual(chosen(), (user, 5))
+        in_repo = write_json(os.path.join(self.repo, "kanvas-flow.json"), {"poll_seconds": 4})
+        self.assertEqual(chosen(), (in_repo, 3))
+        given = write_json(os.path.join(self.dir, "given.json"), {"max_loops": 6})
+        self.assertEqual(chosen(given), (given, 6))
         for path, argument in ((given, given), (in_repo, None), (user, None)):
             with self.subTest(file=path):
                 if path == user:
@@ -1803,8 +1837,9 @@ class EndToEndTests(FlowCase):
         self.until_ready(dict(os.environ, ORCA_WORKTREE_ID="repo::/here"))
         with open(os.path.join(self.stub, "state.json"), encoding="utf-8") as f:
             data = json.load(f)
-        [worktree] = data["worktrees"].values()
-        self.assertEqual((worktree["parent"], worktree["displayName"]), ("id:repo::/here", "DV-01 · Ready"))
+        own, worktree = sorted(data["worktrees"].items(), key=lambda item: "orchestrator" not in item[0])
+        self.assertEqual(own[1]["parent"], "id:repo::/here")
+        self.assertEqual((worktree[1]["parent"], worktree[1]["displayName"]), (f"id:repo::{own[0]}", "DV-01 · Ready"))
         self.assertEqual([args[args.index("--display-name") + 1] for args in data["sets"]],
                          [f"DV-01 · {role}" for role in ("Coder", "Reviewer", "Simplifier", "Retest", "Ready")])
 
