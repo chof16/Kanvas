@@ -4,6 +4,7 @@ import glob
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tokenize
@@ -11,16 +12,20 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+
+import build_page  # noqa: E402
 from kanvas_dispatch import stages  # noqa: E402
 
 BANNED = tuple("--" + name for name in ("no-sandbox", "disable-setuid-sandbox", "disable-web-security"))
-COMMENT_FREE_TESTS = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
-                      "tests/test_modules.py", "tests/test_orchestrator.py")
+COMMENT_FREE_FILES = ("tests/test_flow.py", "tests/stub_orca.py", "tests/stub_gh.py", "tests/test_lint.py",
+                      "tests/test_modules.py", "tests/test_page.py", "tests/test_orchestrator.py",
+                      "build_page.py", "run_tests.py")
 PACKAGES = ("kanvas_board", "kanvas_dispatch")
 MODULE_LINES = 800
 DOCUMENTATION = (".md", ".rst", ".txt")
 BOARD_FILE = "kanvas.json"
 PAGE = "kanvas.html"
+LONGEST_PAGE_SOURCE = 800
 CARD_LOOKUP = "#kanban .kcard[data-id="
 CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
@@ -29,6 +34,12 @@ AGENT_PROGRAMS = ("claude", "codex")
 ORCHESTRATOR_START = ("kanvas_dispatch/orchestrator_host.py", "start_orchestrator")
 SENDER_COMMANDS = ("run-create", "send", "worker-start")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
+PUBLISHED_NAME = r"kanvas[-_.]board"
+FETCHING_COMMAND = re.compile(
+    r"\b(?:uvx|uv tool (?:install|upgrade|run)|pipx (?:install|upgrade|run)|pip3? install)\b(?=([^`;|&]*))")
+PUBLISHED_REQUIREMENT = re.compile(rf"[\"'(]*{PUBLISHED_NAME}(?![\w/-]|\.\w)", re.IGNORECASE)
+PUBLISHED_PAGE = re.compile(rf"pypi(?:\.python)?\.org/(?:project|p|pypi|simple)/{PUBLISHED_NAME}", re.IGNORECASE)
+ORIGINAL_PROJECT = "XMihura" + "/Kanvas"
 
 
 def unclassified_stages(source, known):
@@ -110,8 +121,8 @@ def found_agent_starts(names, source_of):
 
 
 def package_modules(packages=PACKAGES):
-    return sorted(f"{package}/{os.path.basename(path)}"
-                  for package in packages for path in glob.glob(os.path.join(ROOT, package, "*.py")))
+    return sorted(os.path.relpath(path, ROOT).replace(os.sep, "/") for package in packages
+                  for path in glob.glob(os.path.join(ROOT, package, "**", "*.py"), recursive=True))
 
 
 def dispatcher_files():
@@ -155,6 +166,24 @@ def names_imported_from_siblings(source, modules, exceptions):
                 if target not in modules and target not in exceptions:
                     found.append((node.lineno, target))
     return found
+
+
+def asks_for_the_published_package(arguments):
+    words = arguments.replace("--from=", "--from ").split()
+    if "--from" in words:
+        words = words[:words.index("--from") + 2]
+    return any(PUBLISHED_REQUIREMENT.match(word) and words[at + 1:at + 2] != ["@"]
+               for at, word in enumerate(words))
+
+
+def published_package_uses(text):
+    return [number for number, line in enumerate(text.splitlines(), 1)
+            if PUBLISHED_PAGE.search(line)
+            or any(asks_for_the_published_package(command.group(1)) for command in FETCHING_COMMAND.finditer(line))]
+
+
+def original_project_mentions(text):
+    return [number for number, line in enumerate(text.splitlines(), 1) if ORIGINAL_PROJECT.lower() in line.lower()]
 
 
 def repository_files():
@@ -206,6 +235,32 @@ class LintCheckTests(unittest.TestCase):
             self.assertEqual(inline_ranges(f"x = 1\n{source}\n"), [2], source)
         for source in ('revision_range(since, until)', 'f"{text[:50]}..."', '"..".join((since, until))'):
             self.assertEqual(inline_ranges(source), [], source)
+
+    def test_each_way_to_get_the_published_package_is_caught(self):
+        name = "kanvas-" + "board"
+        for source in (f"uv tool install {name}", f"uv tool install --force {name}", f"uv tool upgrade {name}",
+                       f"uv tool install --python 3.8 {name}==0.5.0", f"uv tool run {name} init",
+                       f"uvx {name}", f"uvx {name} init", f"uvx {name}@latest serve", f"uvx --from {name} kanvas",
+                       f"uvx --from={name} kanvas", f"pipx install {name}", f"pipx upgrade {name}",
+                       f"pipx run {name}", f"pip install {name}", f"pip3 install -U '{name}>=0.5'",
+                       f"python -m pip install {name}.", f"uv pip install {name.replace('-', '_')}",
+                       f"run `uvx {name} init` to update it", f'head = "uvx {name}"',
+                       f"<code>uvx {name}</code>", f"https://pypi.org/project/{name}/", f"https://pypi.org/p/{name}"):
+            self.assertEqual(published_package_uses(f"first line\n{source}\n"), [2], source)
+        address = "git+https://github.com/chof16/Kanvas"
+        for source in (f"uv tool install --force {address}", f"uvx --from {address} kanvas init",
+                       f"uvx --from {address} {name} --version", f"pipx install --force {address}",
+                       f'pip install "{name} @ {address}"', "uv tool install --force dist/*.whl",
+                       f"pip install dist/{name.replace('-', '_')}-0.5.0-py3-none-any.whl",
+                       f"the `{name}` package, which `uvx` runs", f"{name} --version", f'{name} = "kanvas_board:main"',
+                       f"uv tool uninstall {name}"):
+            self.assertEqual(published_package_uses(source), [], source)
+
+    def test_a_mention_of_the_original_project_is_caught(self):
+        for source in (f"https://github.com/{ORIGINAL_PROJECT}", f"git@github.com:{ORIGINAL_PROJECT}.git",
+                       f"https://raw.githubusercontent.com/{ORIGINAL_PROJECT.lower()}/main/img/"):
+            self.assertEqual(original_project_mentions(f"first line\n{source}\n"), [2], source)
+        self.assertEqual(original_project_mentions("https://github.com/chof16/Kanvas\n"), [])
 
 
     def test_files_compared_by_path_are_caught(self):
@@ -266,6 +321,14 @@ class RepositoryLintTests(unittest.TestCase):
         found = [f"{name}:{number}: {flag}" for name in names for number, flag in banned_flags(read(name))]
         self.assertEqual(found, [], "never turn the browser's sandbox or web security off")
 
+    def test_nobody_is_told_to_get_the_published_package(self):
+        found = [f"{name}:{number}" for name in repository_files() for number in published_package_uses(read(name))]
+        self.assertEqual(found, [], "people get Kanvas from this repository, not from the published package")
+
+    def test_the_original_project_is_credited_once_and_never_a_destination(self):
+        found = [(name, number) for name in repository_files() for number in original_project_mentions(read(name))]
+        self.assertEqual([name for name, _ in found], ["README.md"], f"one credit line, nothing else: {found}")
+
     def test_no_role_prompt_is_copied_into_the_repository(self):
         roles = ("planner", "coder", "reviewer", "simplifier", "orchestrator")
         headings = {f"# {role.title()}" for role in roles}
@@ -280,7 +343,7 @@ class RepositoryLintTests(unittest.TestCase):
         self.assertEqual(found, [], "call shownCard(id): it knows which views have cards")
 
     def test_the_dispatcher_files_have_no_comments(self):
-        found = found_comments(dispatcher_files() + list(COMMENT_FREE_TESTS), read)
+        found = found_comments(dispatcher_files() + list(COMMENT_FREE_FILES), read)
         self.assertEqual(found, [], "name things so the code explains itself")
 
     def test_the_dispatcher_builds_no_git_range_inline(self):
@@ -320,6 +383,29 @@ class RepositoryLintTests(unittest.TestCase):
         found = [f"{name}:{number}: {target}" for name, source in sources.items()
                  for number, target in names_imported_from_siblings(source, modules, exceptions)]
         self.assertEqual(found, [], "import the module: a test's patch does not reach a name imported from it")
+
+
+class PageSourceLintTests(unittest.TestCase):
+    def test_the_page_is_what_the_build_script_makes_of_its_sources(self):
+        check = subprocess.run([sys.executable, os.path.join(ROOT, "build_page.py"), "--check"], capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stderr.decode("utf-8", "replace"))
+        self.assertEqual(build_page.build(), build_page.build())
+
+    def test_no_page_source_is_too_long(self):
+        lengths = {name: len(read(f"page/{name}").splitlines()) for name in build_page.SOURCES}
+        long = [f"page/{name}: {length} lines" for name, length in lengths.items() if length > LONGEST_PAGE_SOURCE]
+        self.assertEqual(long, [], f"split sources longer than {LONGEST_PAGE_SOURCE} lines by subject")
+
+    def test_each_script_source_parses_on_its_own(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        scripts = [name for name in build_page.SOURCES if name.endswith(".js")]
+        self.assertTrue(scripts)
+        for name in scripts:
+            with self.subTest(name):
+                check = subprocess.run([node, "--check", os.path.join(ROOT, "page", name)], capture_output=True)
+                self.assertEqual(check.returncode, 0, check.stderr.decode("utf-8", "replace"))
 
 
 if __name__ == "__main__":

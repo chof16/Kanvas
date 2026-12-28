@@ -13,9 +13,9 @@ import unittest
 from unittest import mock
 
 from test_kanvas import SCRIPT, TempBoard, write_board
-from kanvas_board import (
-    board_files, board_server, cli, errors, login_service, open_command, running_server,
-)
+from kanvas_board import cli, errors
+from kanvas_board.server import board_server, login_service, open_command, running_server
+from kanvas_board.board import board_files
 
 WITHOUT_SCREEN = {"SSH_CONNECTION": "100.64.0.9 50000 100.64.0.7 22"}
 

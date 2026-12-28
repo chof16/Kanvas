@@ -15,7 +15,9 @@ import test_browser
 from test_activity import row
 from test_agents import agent, sub, worktree
 from test_kanvas import TempBoard, write_board
-from kanvas_board import agent_events, board_files, board_server, orca_activity
+from kanvas_board.server import board_server
+from kanvas_board.board import board_files
+from kanvas_board.activity import agent_events, orca_activity
 
 request = test_activity.request
 

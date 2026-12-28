@@ -1,4 +1,4 @@
-from kanvas_board import board_model
+from kanvas_board.board import board_model
 from kanvas_dispatch import checklists, flow_settings, git_commands
 from kanvas_dispatch.flow_errors import FlowError
 

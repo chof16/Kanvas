@@ -11,7 +11,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
-from kanvas_board import board_files, board_model  # noqa: E402
+from kanvas_board.board import board_files, board_model  # noqa: E402
 from kanvas_dispatch import agent_runners, flow_cli, flow_errors, flow_settings, orchestrator_host, skills  # noqa: E402
 import test_flow  # noqa: E402
 from test_kanvas import task  # noqa: E402

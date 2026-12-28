@@ -27,13 +27,13 @@ AI agents do their best work in a terminal, but a project needs a plan that outl
 
 The easiest way to start is just to open Claude Code, Codex, Cursor, Gemini CLI or OpenCode in your project's folder and paste into the chat:
 
-> Set up Kanvas in this project with `uvx kanvas-board init` (https://github.com/XMihura/Kanvas), then follow `.agents/skills/kanvas/SKILL.md` and plan the work with me on the board.
+> Set up Kanvas in this project with `uvx --from git+https://github.com/chof16/Kanvas kanvas init` (https://github.com/chof16/Kanvas), then follow `.agents/skills/kanvas/SKILL.md` and plan the work with me on the board.
 
 The agent should then guide you.
 
 ### Formal quickstart
 
-Kanvas works on Linux, macOS and Windows. You need a browser and [uv](https://docs.astral.sh/uv/), which installs Kanvas and downloads Python too if your computer has none.
+Kanvas works on Linux, macOS and Windows. You need a browser, [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/), which installs Kanvas from this repository and downloads Python too if your computer has none. Without git, [download the ZIP](#other-ways-to-install-and-update) instead.
 
 **1. Install uv** (once). On macOS and Linux, run this in a terminal:
 
@@ -52,7 +52,7 @@ Then close the terminal and open a new one.
 **2. Install Kanvas** (once):
 
 ```bash
-uv tool install kanvas-board
+uv tool install --force git+https://github.com/chof16/Kanvas
 ```
 
 This gives you the `kanvas` command. If the terminal later cannot find it, run `uv tool update-shell` and open a new terminal.
@@ -86,31 +86,32 @@ The plan arrives as proposals. Approve the ones you want, and tell the agent to 
 Try Kanvas without installing it:
 
 ```bash
-uvx kanvas-board init
-uvx kanvas-board serve
+uvx --from git+https://github.com/chof16/Kanvas kanvas init
+uvx --from git+https://github.com/chof16/Kanvas kanvas serve
 ```
 
-Install with pipx, or straight from GitHub without PyPI:
+Install it with pipx instead of uv, which needs git too:
 
 ```bash
-pipx install kanvas-board
-uv tool install https://github.com/XMihura/Kanvas/archive/refs/heads/main.zip
+pipx install --force git+https://github.com/chof16/Kanvas
 ```
 
-Without uv, you need Python 3.8 or newer. [Download](https://github.com/XMihura/Kanvas/archive/refs/heads/main.zip) or clone this repository and run its `kanvas.py` in your project's folder; from then on, use the project's copy (type `python3` where `python` is missing):
+Without uv or git, you need Python 3.8 or newer. [Download the ZIP](https://github.com/chof16/Kanvas/archive/refs/heads/main.zip) or clone this repository and run its `kanvas.py` in your project's folder; from then on, use the project's copy (type `python3` where `python` is missing):
 
 ```bash
 python path/to/kanvas.py init
 python .agents/skills/kanvas/kanvas.py serve
 ```
 
-To update, run this, then `kanvas init` again in each project to refresh the copy its agents use:
+To update, run the install command again, then `kanvas init` again in each project to refresh the copy its agents use:
 
 ```bash
-uv tool upgrade kanvas-board
+uv tool install --force git+https://github.com/chof16/Kanvas
 ```
 
-`kanvas status` and `kanvas serve` remind you when a project's copy differs from the installed `kanvas`: they suggest `kanvas init` when the copy is older, and `uv tool upgrade kanvas-board` when it is newer.
+With pipx, run its command above again. If you installed the `kanvas-board` package from PyPI, the same command switches you to this repository: run it, then `kanvas init` in each project.
+
+`kanvas status` and `kanvas serve` remind you when a project's copy differs from the installed `kanvas`: they suggest `kanvas init` when the copy is older, and the `uv tool install` command above when it is newer.
 
 ## How it works
 
@@ -198,7 +199,7 @@ kanvas service install --tailscale
 
 It then runs in the background with the boards you opened before, and opens them to your phone as soon as Tailscale is connected. A board you open later with `kanvas serve` joins it and is remembered too. Leave out `--tailscale` to keep the boards on this computer only. `kanvas service status` says whether it is set up and running, and `kanvas service uninstall` removes it.
 
-This needs Kanvas installed with `uv tool install kanvas-board`, as in [Quick start](#quick-start), so the service has a lasting command to run. On each system it uses the usual mechanism for your own programs, without administrator rights:
+This needs Kanvas installed with `uv tool install --force git+https://github.com/chof16/Kanvas`, as in [Quick start](#quick-start), so the service has a lasting command to run. On each system it uses the usual mechanism for your own programs, without administrator rights:
 
 | System | What `service install` sets up |
 |--------|------------|
@@ -503,4 +504,4 @@ The suite is standard library only, and the browser tests run Chrome with its sa
 
 ## License
 
-MIT
+MIT. Kanvas began as [XMihura/Kanvas](https://github.com/XMihura/Kanvas); this repository is developed on its own.

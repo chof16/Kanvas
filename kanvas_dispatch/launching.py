@@ -2,7 +2,7 @@ import os
 import re
 import sys
 
-from kanvas_board import board_model
+from kanvas_board.board import board_model
 from kanvas_dispatch import agent_runners, checklists, flow_settings, git_commands, skills
 from kanvas_dispatch.flow_errors import FlowError, Refused
 

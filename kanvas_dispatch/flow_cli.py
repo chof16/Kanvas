@@ -4,7 +4,7 @@ import shlex
 import sys
 import time
 
-from kanvas_board import board_files
+from kanvas_board.board import board_files
 from kanvas_dispatch import (agent_runners, dispatcher, flow_settings, git_commands, launch_requests,
     orchestrator_host, worktrees)
 from kanvas_board.errors import KanvasError
