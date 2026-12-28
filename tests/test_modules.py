@@ -25,7 +25,7 @@ PLATFORMS = (("posix", "linux"), ("posix", "darwin"), ("nt", "win32"))
 SERVICE_PROBE = """
 import json, os, shutil, sys
 sys.path.insert(0, sys.argv[1])
-from kanvas_board import login_service
+from kanvas_board.server import login_service
 shutil.which = lambda name: sys.argv[4] or None
 os.name, sys.platform = sys.argv[2], sys.argv[3]
 print(json.dumps(login_service.service_command()))

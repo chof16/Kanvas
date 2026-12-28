@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 
-from kanvas_board import qr_codes
+from kanvas_board.server import qr_codes
 from kanvas_board.errors import KanvasError
 
 

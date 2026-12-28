@@ -4,7 +4,8 @@ import threading
 import webbrowser
 from urllib.parse import quote, unquote
 
-from kanvas_board import board_server, installation, release, running_server, tailnet, user_state
+from kanvas_board import installation, release, user_state
+from kanvas_board.server import board_server, running_server, tailnet
 from kanvas_board.commands import command_helpers, project_setup
 from kanvas_board.board import board_files
 from kanvas_board.errors import KanvasError

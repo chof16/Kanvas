@@ -5,7 +5,8 @@ import subprocess
 import sys
 import time
 
-from kanvas_board import installation, running_server, text_files, user_state
+from kanvas_board import installation, text_files, user_state
+from kanvas_board.server import running_server
 from kanvas_board.errors import KanvasError
 
 

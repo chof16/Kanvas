@@ -6,7 +6,7 @@ import socket
 import urllib.error
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from kanvas_board import running_server
+from kanvas_board.server import running_server
 
 
 ENGRAM_URL = "http://127.0.0.1:7437"
