@@ -20,6 +20,7 @@ BOARD_FILE = "kanvas.json"
 # know, so they write the same file.
 TASK_KEYS = ("id", "title", "state", "group", "deps", "yolo", "at", "by", "desc", "notes", "started", "yolo_before")
 REQUIRED_TASK_KEYS = ("id", "title", "state")
+TASK_FLAGS = ("yolo", "yolo_before")
 GROUP_KEYS = ("id", "name")
 NOTE_KEYS = ("at", "by", "edited", "text")
 REQUIRED_NOTE_KEYS = ("at", "by", "text")
@@ -28,6 +29,15 @@ REQUIRED_NOTE_KEYS = ("at", "by", "text")
 LOCK_TIMEOUT = 10.0
 STALE_LOCK_AGE = 5.0
 BARE_REPOSITORY_RE = re.compile(r"^\s*bare\s*=\s*true\s*$", re.IGNORECASE | re.MULTILINE)
+
+TASK_FIELDS = {
+    "title": lambda v: _js_text(v),
+    "state": lambda v: _js_or(v, "todo"),
+    "group": lambda v: _js_or(v, None),
+    "desc": lambda v: _js_text(v),
+    "deps": lambda v: _text_list(v),
+    "notes": lambda v: _object_list(v),
+}
 
 
 def find_board(start=None):
@@ -85,48 +95,86 @@ def new_board(title=""):
 
 
 def parse_board(text):
+    board = _decode_board(text)
+    _check_format(board)
+    # Defaults follow JavaScript's truthiness and String(), as normalize() in kanvas.html does.
+    board["title"] = _js_text(board.get("title"))
+    for key in ("groups", "tasks"):
+        _require_object_list(board, key)
+    for group in board["groups"]:
+        _parse_group(group)
+    for task in board["tasks"]:
+        _parse_task(task)
+    return board
+
+
+def _decode_board(text):
     try:
         board = json.loads(text)
     except json.JSONDecodeError as e:
         raise KanvasError(f"Board is not valid JSON: {e}")
     if not isinstance(board, dict):
         raise KanvasError("Board must be a JSON object")
+    return board
+
+
+def _check_format(board):
     if isinstance(board.get("kanvas"), int) and board["kanvas"] > FORMAT:
         upgrade = "upgrade with `uv tool upgrade kanvas-board`" if installation.INSTALLED else "upgrade kanvas.py"
         raise KanvasError(f"Board was written by a newer version of Kanvas; {upgrade}")
-    # Defaults follow JavaScript's truthiness and String(), as normalize() in kanvas.html does.
-    board["title"] = _js_text(board.get("title"))
-    for key in ("groups", "tasks"):
-        board.setdefault(key, [])
-        if not isinstance(board[key], list) or not all(isinstance(x, dict) for x in board[key]):
-            raise KanvasError(f"Board '{key}' must be a list of objects")
-    for g in board["groups"]:
-        if not isinstance(g.get("id"), str):
-            raise KanvasError("Every group needs a string 'id'")
-        g["name"] = _js_str(g["name"]) if _js_truthy(g.get("name")) else g["id"]
-    for t in board["tasks"]:
-        if not isinstance(t.get("id"), str):
-            raise KanvasError("Every task needs a string 'id'")
-        t["title"] = _js_text(t.get("title"))
-        t["state"] = t["state"] if _js_truthy(t.get("state")) else "todo"
-        t["group"] = t["group"] if _js_truthy(t.get("group")) else None
-        if not isinstance(t["state"], str):
-            raise KanvasError(f"Task {t['id']}: 'state' must be a string")
-        if t["group"] is not None and not isinstance(t["group"], str):
-            raise KanvasError(f"Task {t['id']}: 'group' must be a string or null")
-        t["desc"] = _js_text(t.get("desc"))
-        deps = t.get("deps")
-        t["deps"] = [_js_str(d) for d in deps] if isinstance(deps, list) else []
-        for flag in ("yolo", "yolo_before"):
-            if _js_truthy(t.get(flag)):
-                t[flag] = True
-            else:
-                t.pop(flag, None)
-        notes = t.get("notes")
-        t["notes"] = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) else []
-        if not all(isinstance(n.get("text", ""), str) for n in t["notes"]):
-            raise KanvasError(f"Task {t['id']}: note 'text' must be a string")
-    return board
+
+
+def _require_object_list(board, key):
+    items = board.setdefault(key, [])
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise KanvasError(f"Board '{key}' must be a list of objects")
+
+
+def _require_id(item, kind):
+    if not isinstance(item.get("id"), str):
+        raise KanvasError(f"Every {kind} needs a string 'id'")
+
+
+def _parse_group(group):
+    _require_id(group, "group")
+    _normalize(group, {"name": lambda v: _js_str(_js_or(v, group["id"]))})
+
+
+def _parse_task(task):
+    _require_id(task, "task")
+    _normalize(task, TASK_FIELDS)
+    _normalize_flags(task)
+    _check_task_types(task)
+
+
+def _normalize(item, fields):
+    for key, clean in fields.items():
+        item[key] = clean(item.get(key))
+
+
+def _normalize_flags(task):
+    for flag in TASK_FLAGS:
+        if _js_truthy(task.get(flag)):
+            task[flag] = True
+        else:
+            task.pop(flag, None)
+
+
+def _check_task_types(task):
+    if not isinstance(task["state"], str):
+        raise KanvasError(f"Task {task['id']}: 'state' must be a string")
+    if task["group"] is not None and not isinstance(task["group"], str):
+        raise KanvasError(f"Task {task['id']}: 'group' must be a string or null")
+    if not all(isinstance(n.get("text", ""), str) for n in task["notes"]):
+        raise KanvasError(f"Task {task['id']}: note 'text' must be a string")
+
+
+def _text_list(v):
+    return [_js_str(x) for x in v] if isinstance(v, list) else []
+
+
+def _object_list(v):
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
 def _js_truthy(v):
@@ -157,7 +205,12 @@ def _js_str(v):
 
 def _js_text(v):
     """String(v || "") in JavaScript."""
-    return _js_str(v) if _js_truthy(v) else ""
+    return _js_str(_js_or(v, ""))
+
+
+def _js_or(v, default):
+    """v || default in JavaScript."""
+    return v if _js_truthy(v) else default
 
 
 def _js_number(x):
