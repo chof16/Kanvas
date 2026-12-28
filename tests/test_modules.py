@@ -17,8 +17,8 @@ sys.path.insert(0, ROOT)
 
 from kanvas_board import installation, release  # noqa: E402
 from kanvas_dispatch import agent_runners  # noqa: E402
+from test_lint import PACKAGES, package_modules  # noqa: E402
 
-PACKAGES = ("kanvas_board", "kanvas_dispatch")
 SCRIPT = os.path.join(ROOT, "kanvas.py")
 OLD_COPY = 'VERSION = "0.4.0"\nprint("old copy")\n'
 PLATFORMS = (("posix", "linux"), ("posix", "darwin"), ("nt", "win32"))
@@ -33,8 +33,7 @@ print(json.dumps(login_service.service_command()))
 
 
 def module_files():
-    return {f"{package}.{os.path.basename(path)[:-3]}".replace(".__init__", ""): path
-            for package in PACKAGES for path in glob.glob(os.path.join(ROOT, package, "*.py"))}
+    return {name[:-3].replace("/", ".").replace(".__init__", ""): os.path.join(ROOT, name) for name in package_modules()}
 
 
 def read_bytes(path):
@@ -89,8 +88,8 @@ class ModuleTests(unittest.TestCase):
 
     def test_no_imports_form_a_loop(self):
         files = module_files()
-        graph = {name: imported_modules(path, files) - {name} - set(PACKAGES) for name, path in files.items()}
-        graph = {name: found for name, found in graph.items() if name not in PACKAGES}
+        graph = {name: imported_modules(path, files) - {name} - set(PACKAGES)
+                 for name, path in files.items() if name not in PACKAGES}
         self.assertIn("kanvas_board.text_files", graph["kanvas_board.installation"])
         self.assertIsNone(import_loop(graph))
         self.assertEqual(import_loop({"a": {"b"}, "b": {"a"}}), ["a", "b", "a"])
@@ -197,8 +196,7 @@ class CopyHintTests(TempFolder):
 
 class InitTests(TempFolder):
     def program_files(self):
-        modules = [f"kanvas_board/{os.path.basename(p)}" for p in glob.glob(os.path.join(ROOT, "kanvas_board", "*.py"))]
-        return sorted(modules + ["kanvas_board", "kanvas.py", "kanvas.html", "SKILL.md"])
+        return sorted(package_modules(("kanvas_board",)) + ["kanvas_board", "kanvas.py", "kanvas.html", "SKILL.md"])
 
     def serve_once(self, script, cwd):
         log = os.path.join(self.dir, "serve.log")
