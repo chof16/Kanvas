@@ -6,8 +6,9 @@ import sys
 import threading
 import time
 
-from kanvas_board import board_files, board_model, orca_activity, text_files, user_state
-from kanvas_board.orca_activity import ActivityError
+from kanvas_board import board_files, board_model, text_files, user_state
+from kanvas_board.activity import orca_activity
+from kanvas_board.activity.orca_activity import ActivityError
 
 
 RECORD_EVERY = 5.0

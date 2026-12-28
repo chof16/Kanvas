@@ -8,8 +8,8 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 
-from kanvas_board import (agent_events, board_files, orca_activity, request_handler, running_server, tailnet,
-    text_files)
+from kanvas_board import board_files, request_handler, running_server, tailnet, text_files
+from kanvas_board.activity import agent_events, orca_activity
 from kanvas_board.errors import KanvasError
 
 

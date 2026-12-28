@@ -6,9 +6,10 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
-from kanvas_board import board_files, board_model, orca_activity
+from kanvas_board import board_files, board_model
+from kanvas_board.activity import orca_activity
 from kanvas_board.errors import KanvasError
-from kanvas_board.orca_activity import ActivityError
+from kanvas_board.activity.orca_activity import ActivityError
 
 
 GIT_TIMEOUT = 10.0
