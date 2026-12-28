@@ -1,4 +1,5 @@
-from kanvas_dispatch import checklists, git_commands, pull_requests
+from kanvas_dispatch import checklists
+from kanvas_dispatch.adapters import git_commands, pull_requests
 from kanvas_dispatch.flow_errors import FlowError
 
 

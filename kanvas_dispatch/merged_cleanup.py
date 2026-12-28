@@ -1,6 +1,6 @@
 import os
 
-from kanvas_dispatch import git_commands, pull_requests
+from kanvas_dispatch.adapters import git_commands, pull_requests
 from kanvas_dispatch.flow_errors import FlowError
 
 

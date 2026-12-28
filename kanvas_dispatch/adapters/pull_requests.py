@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 
-from kanvas_dispatch import git_commands
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
 

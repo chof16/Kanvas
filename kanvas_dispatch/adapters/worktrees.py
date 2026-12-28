@@ -3,7 +3,8 @@ import os
 import shutil
 import subprocess
 
-from kanvas_dispatch import git_commands, naming
+from kanvas_dispatch import naming
+from kanvas_dispatch.adapters import git_commands
 from kanvas_dispatch.flow_errors import FlowError, Refused
 
 

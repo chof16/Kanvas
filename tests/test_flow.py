@@ -18,10 +18,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from kanvas_board import errors  # noqa: E402
 from kanvas_board.board import board_files, board_model  # noqa: E402
-from kanvas_dispatch import (  # noqa: E402
-    agent_runners, checklists, dispatcher, flow_cli, flow_errors, flow_settings, git_commands, naming, pull_requests,
-    skills, worktrees,
-)
+from kanvas_dispatch import checklists, dispatcher, flow_cli, flow_errors, flow_settings, naming, skills  # noqa: E402
+from kanvas_dispatch.adapters import agent_runners, git_commands, pull_requests, worktrees  # noqa: E402
 from test_kanvas import task, write_board  # noqa: E402
 
 FLOW_HOME = tempfile.mkdtemp(prefix="kanvas-flow-home-")

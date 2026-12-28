@@ -31,7 +31,7 @@ CARD_LOOKUP_OWNER = "const shownCard = "
 DIRECTIVE = re.compile(r"#\s*(noqa\b|type:|pylint:|pyright:|mypy:|ruff:|isort:|fmt:|pragma:)")
 LICENSE = re.compile(r"SPDX-License-Identifier|Copyright|Licensed under")
 AGENT_PROGRAMS = ("claude", "codex")
-ORCHESTRATOR_START = ("kanvas_dispatch/orchestrator_host.py", "start_orchestrator")
+ORCHESTRATOR_START = ("kanvas_dispatch/adapters/orchestrator_host.py", "start_orchestrator")
 SENDER_COMMANDS = ("run-create", "send", "worker-start")
 INLINE_RANGE = re.compile(r"\}\.{2,3}(\{|HEAD\b)|HEAD\.{2,3}\{")
 PUBLISHED_NAME = r"kanvas[-_.]board"
@@ -305,7 +305,7 @@ class LintCheckTests(unittest.TestCase):
 
     def test_the_dispatcher_rules_cover_every_dispatcher_module(self):
         names = dispatcher_files()
-        for name in ("kanvas_flow.py", "kanvas_dispatch/dispatcher.py", "kanvas_dispatch/pull_requests.py"):
+        for name in ("kanvas_flow.py", "kanvas_dispatch/dispatcher.py", "kanvas_dispatch/adapters/pull_requests.py"):
             self.assertIn(name, names)
             bad = {name: f'x = f"{{a}}..{{b}}"  {"#"} why\n'}
             self.assertEqual(len(found_comments(names, lambda n: bad.get(n, ""))), 1)
